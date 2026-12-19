@@ -1,0 +1,23 @@
+.git
+.gitignore
+.dockerignore
+**/.DS_Store
+
+# 本地依赖与构建产物（镜像内重新构建/安装）
+**/node_modules
+frontend/dist
+frontend/tests
+backend/bin
+backend/.data
+backend/.venv
+backend/tests
+
+# 文档、部署清单与本地环境文件不进入镜像
+docs
+deploy/k8s
+deploy/*.md
+deploy/.env
+.env
+**/.env
+**/*.log
+.workbuddy

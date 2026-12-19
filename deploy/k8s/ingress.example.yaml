@@ -1,0 +1,64 @@
+# 可选：Ingress 示例（按实际域名、TLS Secret 与 IngressClass 修改后单独应用）
+# kubectl apply -f deploy/k8s/ingress.example.yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: opshub
+  namespace: opshub
+  labels:
+    app.kubernetes.io/name: opshub
+  annotations:
+    # 容器终端使用 WebSocket，长连接需要放大读写超时
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-body-size: "12m"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - opshub.example.com
+      secretName: opshub-tls
+  rules:
+    - host: opshub.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: opshub
+                port:
+                  number: 80
+---
+# 主机运维使用独立路径，避免扩大平台其它接口的请求体上限。
+# 若修改域名或证书，请与上方主 Ingress 保持一致。
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: opshub-ssh
+  namespace: opshub
+  labels:
+    app.kubernetes.io/name: opshub
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-body-size: "2048m"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - opshub.example.com
+      secretName: opshub-tls
+  rules:
+    - host: opshub.example.com
+      http:
+        paths:
+          - path: /api/v1/ssh
+            pathType: Prefix
+            backend:
+              service:
+                name: opshub
+                port:
+                  number: 80

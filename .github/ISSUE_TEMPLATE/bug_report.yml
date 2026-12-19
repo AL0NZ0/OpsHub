@@ -1,0 +1,55 @@
+name: 问题反馈
+description: 报告可复现的缺陷或异常行为
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请确认内容中不含任何内网地址、密码、Token、kubeconfig、私钥或真实业务数据。
+        安全问题请勿在此提交，请按 SECURITY.md 私下报告。
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 问题描述
+      description: 实际发生了什么？期望的结果是什么？
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 进入 ...
+        2. 点击 ...
+        3. 看到 ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志或截图
+      description: 请对地址、主机名、凭据等敏感信息脱敏。
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      placeholder: 例如 1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: deploy
+    attributes:
+      label: 部署方式
+      options:
+        - Docker Compose
+        - Kubernetes
+        - 本地开发
+        - 其他
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 运行环境
+      placeholder: 例如 浏览器版本、PostgreSQL 版本、集群版本

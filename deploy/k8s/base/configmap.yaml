@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: opshub-config
+  namespace: opshub
+  labels:
+    app.kubernetes.io/name: opshub
+data:
+  OPSHUB_ADDR: ":18080"
+  OPSHUB_STATIC_DIR: "/app/web"
+  OPSHUB_DATA_DIR: "/app/data"
+  # 多副本必须使用 Secret 中的共享密钥，禁止各 Pod 各生成一份本地密钥
+  OPSHUB_REQUIRE_SHARED_SECRETS: "true"
+  # 每个副本的 Ansible 并发执行数；多副本总并发 = 副本数 × 该值
+  OPSHUB_ANSIBLE_WORKERS: "2"
+  # 告警保留天数默认值（首次启动写入 system_settings，之后可在平台「用户与权限 → 系统设置」修改）
+  OPSHUB_ALERT_RETENTION_DAYS: "30"
+  # 可选：把 known_hosts 放进名为 opshub-known-hosts 的 ConfigMap 即自动挂载到该路径
+  OPSHUB_ANSIBLE_KNOWN_HOSTS: "/etc/opshub/known_hosts"
+  # HTTPS 访问默认开启 Cookie Secure；仅在纯 HTTP 临时调试时改为 "false"
+  OPSHUB_COOKIE_SECURE: "true"
+  # 可信代理网段：默认信任集群内网段，使审计日志记录真实客户端 IP；请按实际 CNI/节点网段调整
+  OPSHUB_TRUSTED_PROXIES: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1/32,::1/128"

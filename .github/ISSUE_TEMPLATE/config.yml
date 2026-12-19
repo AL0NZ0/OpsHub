@@ -1,0 +1,4 @@
+contact_links:
+  - name: 安全问题（请勿公开提交）
+    url: https://docs.github.com/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability
+    about: 请通过仓库 Security 页面的私密漏洞报告功能提交安全问题，详见 SECURITY.md

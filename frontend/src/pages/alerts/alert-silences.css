@@ -1,0 +1,23 @@
+.psilence { overflow-wrap: anywhere; }
+.psilence .status-filter { flex-wrap: wrap; margin-right: auto; }
+.psilence-note { margin: 10px 0 16px; }
+.psilence-list { display: flex; flex-direction: column; gap: 10px; }
+.psilence-item {
+  display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px;
+  border: 1px solid var(--border); border-radius: 8px;
+}
+.psilence-main { flex: 1; min-width: 0; }
+.psilence-head, .psilence-matchers, .psilence-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.psilence-head strong { font-size: 13px; }
+.psilence-left { color: var(--muted); font-size: 12px; }
+.psilence-matchers { margin: 8px 0 6px; }
+.psilence-matchers .ant-typography { margin: 0; font-size: 12px; }
+.psilence-meta { color: var(--muted); font-size: 12px; gap: 16px; }
+.psilence-matcher-row { display: flex; gap: 8px; margin-bottom: 8px; }
+.psilence-matcher-row .ant-input { flex: 1; }
+
+@media (max-width: 740px) {
+  .psilence-item { padding: 12px; }
+  .psilence .status-filter { margin: 0; }
+  .psilence-meta { flex-direction: column; align-items: flex-start; gap: 2px; }
+}

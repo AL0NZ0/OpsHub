@@ -1,0 +1,23 @@
+# 本地开发用：只启动 PostgreSQL（宿主端口 5432，与 backend 默认 OPSHUB_DB_URL 匹配）
+# 用法：docker compose -f deploy/docker-compose.dev.yml up -d
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: opshub-pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: opshub
+      POSTGRES_PASSWORD: opshub_dev_pwd
+      POSTGRES_DB: opshub
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - opshub_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U opshub -d opshub"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  opshub_pgdata:

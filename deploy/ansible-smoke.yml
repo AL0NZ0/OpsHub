@@ -1,0 +1,26 @@
+---
+- name: Verify controller filters and collection loading without contacting managed hosts
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Check SHA-512 crypt, JSON queries and IP filters
+      ansible.builtin.assert:
+        that:
+          - "('build-probe' | password_hash('sha512')).startswith('$6$')"
+          - "([{'name': 'probe'}] | community.general.json_query('[0].name')) == 'probe'"
+          - "('192.0.2.7/24' | ansible.utils.ipaddr('network')) == '192.0.2.0'"
+        quiet: true
+      no_log: true
+
+    # Ansible resolves these actions while loading the play, without running them.
+    - name: Check module resolution
+      when: false
+      block:
+        - ansible.posix.authorized_key: {}
+        - community.general.ini_file: {}
+        - community.crypto.x509_certificate: {}
+        - community.docker.docker_container: {}
+        - community.mysql.mysql_db: {}
+        - community.postgresql.postgresql_db: {}
+        - kubernetes.core.k8s: {}

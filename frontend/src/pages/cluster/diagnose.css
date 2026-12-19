@@ -1,0 +1,52 @@
+.diag-scope { width: 182px; }
+.diag-level { --accent: #1764dc; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.diag-level.critical { --accent: #c93744; }
+.diag-level.warning { --accent: #b86005; }
+.diag-level.info { --accent: #147c8d; }
+.diag-level .stat-label { display: flex; align-items: center; }
+.diag-level .stat-value { margin-top: 0; color: var(--accent); }
+.diag-level .metric-icon { color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, white); }
+.diag-level.stat-card.active, .diag-level.stat-card:hover { border-color: var(--accent); }
+.diag-level.stat-card.active { background: color-mix(in srgb, var(--accent) 4%, white); }
+.diag-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--muted); margin-bottom: 14px; }
+.diag-line strong { color: var(--text); font-size: 15px; }
+.diag-line .ant-btn { margin-left: auto; padding: 0; }
+.diag-diff { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; background: #f3f7fc; border-radius: 6px; color: #415975; font-size: 13px; padding: 9px 12px; margin-bottom: 14px; }
+.diag-diff .ant-btn { margin-left: auto; padding: 0; height: auto; }
+.diag-name, .diag-meta { overflow-wrap: anywhere; line-height: 1.5; }
+.diag-name { font-weight: 500; color: var(--text); font-size: 13px; }
+.diag-meta { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.diag .diag-detail-btn { padding-inline: 0; }
+.diag-ok { color: #098158; }
+.diag-warn { color: #a85606; }
+.diag-coverage, .diag-issue { line-height: 1.7; color: var(--text); overflow-wrap: anywhere; }
+.diag-coverage p { color: var(--muted); margin: 6px 0 16px; }
+.diag-coverage h4, .diag-issue h4 { margin: 24px 0 8px; font-size: 14px; }
+.diag-coverage .ant-table-cell { overflow-wrap: anywhere; }
+.diag-title { font-size: 17px; font-weight: 600; }
+.diag-title .ant-tag { font-weight: 400; vertical-align: 2px; }
+.diag-ref { color: var(--muted); font-size: 13px; margin-top: 6px; }
+.diag-evidence { border-radius: 6px; background: #f2f6fc; padding: 12px; font: 13px/1.7 ui-monospace, monospace; }
+.diag-issue h4 span, .diag-events strong + span { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 8px; }
+.diag-events { border-left: 1px solid var(--border); margin-left: 5px; }
+.diag-events > div { position: relative; padding-left: 16px; margin-bottom: 14px; }
+.diag-events > div::before { content: ''; position: absolute; left: -5px; top: 7px; height: 9px; width: 9px; background: #dd8b1f; border-radius: 50%; }
+.diag-links { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 24px 0 12px; padding-top: 18px; border-top: 1px solid var(--border); }
+@media (max-width: 760px) {
+  .diag-level.stat-card { padding: 12px; }
+  .diag-level .stat-value { font-size: 23px; }
+  .diag-level .stat-label { gap: 5px; }
+  .diag-level .metric-icon { width: 22px; height: 22px; font-size: 14px; }
+  .diag .toolbar { width: 100%; }
+  .diag-scope { flex: 1 0 100%; }
+  .diag-line { gap: 6px 12px; }
+  .diag-line strong { order: -2; flex-basis: calc(100% - 92px); }
+  .diag-line .ant-btn { order: -1; }
+  .diag .list-toolbar .list-toolbar-right { margin: 0; }
+  .diag .ant-table-thead, .diag .ant-table colgroup { display: none; }
+  .diag .ant-table-tbody .ant-table-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; border-top: 1px solid var(--border); padding: 10px 0; }
+  .diag .ant-table-tbody .ant-table-row > td { padding: 3px 0 !important; border: none !important; }
+  .diag .ant-table-tbody .ant-table-row > td:nth-child(3) { grid-row: 2; grid-column: 1 / -1; }
+  .diag .diag-detail-btn { margin-left: 6px; }
+  .diag-coverage .ant-table-cell { padding-inline: 4px !important; }
+}

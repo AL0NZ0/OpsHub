@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpsHub · 界面预览</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#edf2f8;color:#192d4b;font:14px/1.55 system-ui,sans-serif}
+  header,main{max-width:1488px;margin:auto;padding:18px 24px}
+  header{display:flex;align-items:center;flex-wrap:wrap;gap:10px 24px}
+  h1{margin:0;font-size:20px}
+  small{color:#5b6f88}
+  nav{display:flex;gap:4px;flex-wrap:wrap;order:3;width:100%}
+  a{color:#284567;text-decoration:none;padding:6px 10px;border-radius:6px}
+  a:hover{background:#dbe7f7}
+  a[aria-current]{background:#1764dc;color:white}
+  main{padding-top:0}
+  img{display:block;max-width:100%;height:auto;margin:auto;border-radius:10px;box-shadow:0 4px 20px #142b4617}
+</style>
+<header>
+  <h1>OpsHub 界面预览</h1>
+  <nav aria-label="页面">
+    <a href="#clusters">集群管理</a><a href="#overview">集群概览</a><a href="#pods">容器组</a><a href="#alerts">告警中心</a><a href="#login">登录</a>
+    <a href="#ansible">Ansible</a><a href="#ansible-hosts">主机清单</a><a href="#ssh-split">终端与文件</a><a href="#ansible-hosts-390">手机端主机</a><a href="#credentials">凭据管理</a><a href="#ansible-editor">剧本编辑</a>
+    <a href="#ansible-confirm">执行确认</a><a href="#ansible-log">执行日志</a><a href="#ansible-tasks">任务视图</a><a href="#ansible-results">主机结果</a>
+    <a href="#ansible-390">手机端执行中心</a><a href="#ansible-log-390">手机端日志</a>
+    <a href="#clusters-390">手机端集群</a><a href="#overview-390">手机端概览</a><a href="#query-390">手机端查询</a>
+  </nav>
+  <small>本地构建截图 · 模拟数据</small>
+</header>
+<main><img src="clusters.png" alt="集群管理"></main>
+<script>
+  const links = Array.from(document.querySelectorAll('nav a'))
+  const image = document.querySelector('img')
+  function showPage() {
+    const page = links.find(a => a.hash === location.hash) || links[0]
+    links.forEach(a => a.toggleAttribute('aria-current', a === page))
+    image.src = page.hash.slice(1) + '.png'
+    image.alt = page.textContent
+  }
+  window.addEventListener('hashchange', showPage)
+  showPage()
+</script>
+</html>
