@@ -30,8 +30,8 @@ export default function Login() {
       <section className="login-left">
         <div className="login-brand"><img src="/logo.svg" alt="" width={38} /> OpsHub</div>
         <div className="login-copy">
-          <h1>Kubernetes 运维控制台</h1>
-          <p>管理多集群工作负载，追踪告警，查看实时指标。</p>
+          <h1>云原生运维平台</h1>
+          <p>统一管理集群与主机，追踪告警，查看指标与日志。</p>
         </div>
         <svg aria-hidden="true" viewBox="0 0 620 320" className="login-network">
           <defs>
