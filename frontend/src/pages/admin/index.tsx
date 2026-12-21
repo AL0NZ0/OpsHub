@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Button, Checkbox, Form, Input, InputNumber, Modal, Popconfirm, Radio, Select, Switch, Table, Tabs, Tag, Tooltip, message } from 'antd'
 import { PlusOutlined, ReloadOutlined, TeamOutlined, SafetyCertificateOutlined, SettingOutlined, ClearOutlined, DeleteOutlined, EditOutlined } from '@ant-design/icons'
 import { adminApi, type Role, type RoleInput, type UserItem } from '../../api/admin'
-import { clusterApi } from '../../api'
+import { clusterApi, systemApi } from '../../api'
 import { useRemote } from '../../hooks'
 import LoadError from '../../components/LoadError'
 import { tokenStore } from '../../api/client'
@@ -20,6 +20,7 @@ export default function Admin() {
   const perms = useRemote('admin-perms', () => adminApi.permissions())
   const clusters = useRemote('admin-clusters', () => clusterApi.list())
   const retention = useRemote('admin-alert-retention', () => adminApi.alertRetention())
+  const sysInfo = useRemote('admin-system-info', () => systemApi.info())
   const [retentionDays, setRetentionDays] = useState<number | null>(null)
   const [retentionSaving, setRetentionSaving] = useState(false)
   const [pruning, setPruning] = useState(false)
@@ -174,6 +175,7 @@ export default function Admin() {
     void perms.reload()
     void clusters.reload()
     void retention.reload()
+    void sysInfo.reload()
   }
 
   const saveRetention = async () => {
@@ -394,43 +396,80 @@ export default function Admin() {
           />
         </div>
       ) : (
-        <div className="page-card admin-settings">
-          <div className="admin-section-title">
-            告警保留清理
-            <span className="admin-hint-inline">默认保留 {retention.data?.defaultDays ?? 30} 天 · 后台每 6 小时自动清理</span>
+        <>
+          <div className="page-card admin-settings">
+            <div className="admin-section-title">
+              告警保留清理
+              <span className="admin-hint-inline">默认保留 {retention.data?.defaultDays ?? 30} 天 · 后台每 6 小时自动清理</span>
+            </div>
+            <LoadError {...retention} />
+            <div className="admin-hint">
+              超过保留天数的告警记录（按最后出现时间判断）及过期转发日志会被清理；仍在触发的告警不会因创建时间早而被删除。多副本部署仅主副本执行，也可手动立即清理。
+            </div>
+            <div className="admin-settings-row">
+              <span className="admin-settings-label">保留天数</span>
+              <InputNumber
+                min={retention.data?.minDays ?? 1}
+                max={retention.data?.maxDays ?? 3650}
+                precision={0}
+                value={retentionDays ?? undefined}
+                onChange={(v) => setRetentionDays(typeof v === 'number' ? v : null)}
+                addonAfter="天"
+                style={{ width: 190 }}
+              />
+              <Button type="primary" loading={retentionSaving} disabled={retentionDays == null} onClick={saveRetention}>
+                保存设置
+              </Button>
+              <Popconfirm
+                title="立即清理过期告警？"
+                description={`将删除 ${retentionDays ?? retention.data?.retentionDays ?? 30} 天前不再出现的告警及过期转发日志，操作不可恢复。`}
+                okText="立即清理"
+                okButtonProps={{ danger: true }}
+                onConfirm={pruneNow}
+              >
+                <Button danger icon={<ClearOutlined />} loading={pruning}>立即清理</Button>
+              </Popconfirm>
+            </div>
+            <div className="admin-hint admin-settings-current">
+              当前生效：<strong>{retention.data?.retentionDays ?? '—'}</strong> 天（允许范围 1–3650 天，保存后立即生效）。
+            </div>
           </div>
-          <LoadError {...retention} />
-          <div className="admin-hint">
-            超过保留天数的告警记录（按最后出现时间判断）及过期转发日志会被清理；仍在触发的告警不会因创建时间早而被删除。多副本部署仅主副本执行，也可手动立即清理。
+
+          <div className="page-card admin-settings admin-system-info">
+            <div className="admin-section-title">
+              系统信息
+              <span className="admin-hint-inline">当前运行版本与构建信息</span>
+            </div>
+            <LoadError {...sysInfo} />
+            <div className="admin-info-grid">
+              <div className="admin-info-item">
+                <span className="admin-info-label">版本号</span>
+                <span className="admin-info-value admin-info-version">
+                  <Tag color="blue">v{sysInfo.data?.version || '—'}</Tag>
+                </span>
+              </div>
+              <div className="admin-info-item">
+                <span className="admin-info-label">构建时间</span>
+                <span className="admin-info-value">{fmtTime(sysInfo.data?.buildTime, '—')}</span>
+              </div>
+              <div className="admin-info-item">
+                <span className="admin-info-label">提交</span>
+                <span className="admin-info-value admin-info-mono">{sysInfo.data?.commit || '—'}</span>
+              </div>
+              <div className="admin-info-item">
+                <span className="admin-info-label">Go 版本</span>
+                <span className="admin-info-value admin-info-mono">{sysInfo.data?.goVersion || '—'}</span>
+              </div>
+              <div className="admin-info-item">
+                <span className="admin-info-label">运行环境</span>
+                <span className="admin-info-value admin-info-mono">{sysInfo.data?.os || '—'}</span>
+              </div>
+            </div>
+            <div className="admin-hint admin-settings-current">
+              版本号在构建镜像时通过 <code>VERSION</code> 构建参数注入，升级部署后此处会同步更新。
+            </div>
           </div>
-          <div className="admin-settings-row">
-            <span className="admin-settings-label">保留天数</span>
-            <InputNumber
-              min={retention.data?.minDays ?? 1}
-              max={retention.data?.maxDays ?? 3650}
-              precision={0}
-              value={retentionDays ?? undefined}
-              onChange={(v) => setRetentionDays(typeof v === 'number' ? v : null)}
-              addonAfter="天"
-              style={{ width: 190 }}
-            />
-            <Button type="primary" loading={retentionSaving} disabled={retentionDays == null} onClick={saveRetention}>
-              保存设置
-            </Button>
-            <Popconfirm
-              title="立即清理过期告警？"
-              description={`将删除 ${retentionDays ?? retention.data?.retentionDays ?? 30} 天前不再出现的告警及过期转发日志，操作不可恢复。`}
-              okText="立即清理"
-              okButtonProps={{ danger: true }}
-              onConfirm={pruneNow}
-            >
-              <Button danger icon={<ClearOutlined />} loading={pruning}>立即清理</Button>
-            </Popconfirm>
-          </div>
-          <div className="admin-hint admin-settings-current">
-            当前生效：<strong>{retention.data?.retentionDays ?? '—'}</strong> 天（允许范围 1–3650 天，保存后立即生效）。
-          </div>
-        </div>
+        </>
       )}
 
       <Modal

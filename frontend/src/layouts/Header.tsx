@@ -3,7 +3,8 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Dropdown, Form, Input, Modal, message, type MenuProps } from 'antd'
 import { DeploymentUnitOutlined, KeyOutlined, DownOutlined, LockOutlined, LogoutOutlined, AppstoreOutlined, BellOutlined, DashboardOutlined, DatabaseOutlined, LineChartOutlined, TeamOutlined, FileSearchOutlined } from '@ant-design/icons'
 import AlertInbox from '../components/AlertInbox'
-import { authApi } from '../api'
+import { authApi, systemApi } from '../api'
+import { useRemote } from '../hooks'
 import { tokenStore } from '../api/client'
 import { clearSession, useSession } from '../auth'
 
@@ -26,6 +27,7 @@ export default function Header({ children }: Props) {
   const nav = useNavigate()
   const loc = useLocation()
   const session = useSession()
+  const sysInfo = useRemote(session ? 'header-system-info' : null, () => systemApi.info())
   const [pwdOpen, setPwdOpen] = useState(false)
   const [form] = Form.useForm<{ oldPassword: string; newPassword: string; confirm: string }>()
   const [saving, setSaving] = useState(false)
@@ -43,6 +45,7 @@ export default function Header({ children }: Props) {
   if (menuItems.length) menuItems.push({ type: 'divider' })
   if (session) menuItems.unshift(
     { key: 'account', disabled: true, label: <span className="account-summary">{username} · {session.roleName}</span> },
+    { key: 'version', disabled: true, label: <span className="account-version">OpsHub v{sysInfo.data?.version || '—'}</span> },
     { type: 'divider' },
   )
   menuItems.push({ key: 'pwd', icon: <LockOutlined />, label: '修改密码' })

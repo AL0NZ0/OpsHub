@@ -4,7 +4,7 @@
 #     --build-arg NODE_IMAGE=registry.example.com/library/node:22-alpine \
 #     --build-arg GO_IMAGE=registry.example.com/library/golang:1.27.1-alpine \
 #     --build-arg RUNTIME_IMAGE=registry.example.com/library/python:3.12-alpine \
-#     -t opshub:1.0.0 .
+#     -t opshub:1.0.1 .
 ARG NODE_IMAGE=node:22-alpine
 ARG GO_IMAGE=golang:1.27.1-alpine
 ARG RUNTIME_IMAGE=python:3.12-alpine
@@ -19,7 +19,7 @@ COPY frontend/ ./
 RUN npm run build
 
 FROM ${GO_IMAGE} AS be
-ARG VERSION=1.0.0
+ARG VERSION=1.0.1
 ARG COMMIT=unknown
 ARG BUILD_TIME=unknown
 ARG GOPROXY=https://proxy.golang.org,direct
@@ -34,7 +34,7 @@ RUN go build -trimpath \
       -o /out/opshub ./cmd/server
 
 FROM ${RUNTIME_IMAGE} AS runtime
-ARG VERSION=1.0.0
+ARG VERSION=1.0.1
 ARG PIP_INDEX_URL=
 ARG APK_REPOSITORIES=
 LABEL org.opencontainers.image.title="OpsHub" \

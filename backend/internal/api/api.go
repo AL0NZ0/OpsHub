@@ -91,6 +91,7 @@ func (s *Server) buildRouter() *gin.Engine {
 	api := r.Group("/api/v1")
 
 	// 免鉴权
+	api.GET("/version", s.versionInfo)
 	api.POST("/auth/login", s.login)
 	api.POST("/alerts/webhook/:source", s.alertWebhook)
 

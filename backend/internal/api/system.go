@@ -16,6 +16,13 @@ func (s *Server) systemInfo(c *gin.Context) {
 	})
 }
 
+// versionInfo 免鉴权的版本信息，供登录页展示与部署后校验当前运行版本。
+func (s *Server) versionInfo(c *gin.Context) {
+	OK(c, gin.H{
+		"name": "OpsHub", "version": version.Version, "buildTime": version.BuildTime, "commit": version.Commit,
+	})
+}
+
 // alertIngestInfo 供「告警接入地址」弹窗展示：只说明是否需要 token，绝不下发 token 本身。
 func (s *Server) alertIngestInfo(c *gin.Context) {
 	base := "/api/v1/alerts/webhook"

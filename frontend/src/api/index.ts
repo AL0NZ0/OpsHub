@@ -19,6 +19,7 @@ export const authApi = {
 
 export const systemApi = {
   info: () => request<Record<string, any>>({ url: '/system/info' }),
+  version: () => request<Record<string, any>>({ url: '/version' }),
 }
 
 // ---------- clusters ----------

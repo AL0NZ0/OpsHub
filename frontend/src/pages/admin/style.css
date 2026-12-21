@@ -36,6 +36,14 @@
 .admin-settings-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 12px 0 4px; }
 .admin-settings-label { font-size: 13px; color: var(--text); }
 .admin-settings-current { margin: 10px 0 0; }
+.admin-system-info { margin-top: 16px; }
+.admin-info-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px 20px; margin: 4px 0 2px; }
+.admin-info-item { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: #fbfdff; }
+.admin-info-label { flex-shrink: 0; width: 60px; font-size: 12px; color: var(--muted); }
+.admin-info-value { min-width: 0; font-size: 13px; color: var(--text); overflow-wrap: anywhere; }
+.admin-info-version .ant-tag { margin-inline-end: 0; font-weight: 600; }
+.admin-info-mono { font-family: 'SF Mono', Menlo, Consolas, monospace; font-size: 12px; }
+.admin-hint code { font-size: 11px; color: var(--muted); background: #eef2f8; border-radius: 3px; padding: 0 4px; font-family: 'SF Mono', Menlo, Consolas, monospace; }
 @media (max-width: 760px) {
   .admin-role-fields { grid-template-columns: 1fr; }
   .admin-perm-items { grid-template-columns: 1fr; }

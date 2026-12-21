@@ -68,6 +68,14 @@ const data = {
   '/alerts/a1': { ...alert, raw: { sample: 'raw-detail' } }, '/alert-targets': [], '/alert-forward-logs': [],
   '/alert-silences': { items: [], active: 0, now: '2026-12-18T03:00:00Z' },
   '/dashboards': [board], '/datasources': [ds], '/grafana': [],
+  '/version': { name: 'OpsHub', version: '1.0.1', buildTime: '2026-12-21T03:00:00Z', commit: 'abc1234' },
+  '/system/info': {
+    name: 'OpsHub', version: '1.0.1', buildTime: '2026-12-21T03:00:00Z', commit: 'abc1234',
+    goVersion: 'go1.27.1', os: 'linux/amd64', now: '2026-12-21T03:30:00Z',
+  },
+  '/users': [{ id: 'demo', username: 'admin', roleId: 'admin', roleName: 'admin', disabled: false, lastLoginAt: '2026-12-21T02:00:00Z', createdAt: '2026-12-19T00:00:00Z', updatedAt: '2026-12-19T00:00:00Z' }],
+  '/roles': [], '/permissions': [],
+  '/settings/alert-retention': { retentionDays: 15, defaultDays: 30, minDays: 1, maxDays: 3650 },
   '/dashboards/board': { ...board, data: { ...board,
     templating: { list: [{
       name: 'total', type: 'query', label: '总数', hide: 2, includeAll: false, multi: false,
@@ -158,6 +166,7 @@ async function visit(path, selector, name) {
 }
 try {
   await visit('/login', '#password', 'login')
+  await page.getByText('OpsHub v1.0.1', { exact: true }).waitFor()
   console.log('Login JS gzip bytes', [...assets.values()].reduce((a, b) => a + b, 0))
   await page.locator('#password').fill('example')
   await page.locator('button[type=submit]').click()
@@ -315,6 +324,16 @@ try {
   }
   await exercise({ visit, page, capture, text })
   await exerciseNavigation({ page, origin, data, capture })
+  // 版本号：账户菜单与「用户与权限 → 系统设置」都能看到后端注入的版本号。
+  await page.getByLabel(/账户菜单/).click()
+  await page.getByText('OpsHub v1.0.1', { exact: true }).waitFor()
+  await page.keyboard.press('Escape')
+  await visit('/admin', '.admin-tabs', 'admin')
+  await page.getByRole('tab', { name: /系统设置/ }).click()
+  await page.locator('.admin-system-info .admin-info-version').getByText('v1.0.1', { exact: true }).waitFor()
+  await page.locator('.admin-system-info').getByText('abc1234', { exact: true }).waitFor()
+  await page.locator('.admin-system-info').getByText('go1.27.1', { exact: true }).waitFor()
+  await capture('admin-system-info')
   const views = [
     ['/ansible', '.auto-history-table .ant-table-row', 'ansible'], ['/ansible?job=127', '.auto-event', 'ansible-log'],
     ['/ansible/hosts', '.ant-table-row', 'ansible-hosts'],

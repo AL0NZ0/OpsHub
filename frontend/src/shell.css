@@ -51,6 +51,7 @@ a:focus-visible, button:focus-visible { outline: 3px solid #74afff; outline-offs
 .user-name { max-width: 110px; }
 .user-role-tag { max-width: 96px; font-size: 12px; border-radius: 4px; color: #455b75; background: #eff3f9; padding: 3px 6px; }
 .account-summary { display: block; color: var(--muted); font-size: 12px; max-width: 220px; overflow-wrap: anywhere; }
+.account-version { display: block; color: var(--muted); font-size: 12px; font-family: 'SF Mono', Menlo, Consolas, monospace; }
 .cluster-crumbs { gap: 10px; min-width: 0; font-size: 14px; }
 .oh-crumb-link { padding: 0; color: var(--muted); }
 .oh-breadcrumb-sep { color: #a2b3ca; }
@@ -208,6 +209,7 @@ a.stat-card:hover { border-color: #84b7ff; }
 .login-box .sub { color: var(--muted); margin: 8px 0 34px; }
 .login-box .ant-input-prefix { margin-right: 10px; color: #8496af; }
 .login-box .ant-btn { height: 44px; margin-top: 10px; }
+.login-version { margin-top: 22px; text-align: center; color: var(--muted); font-size: 12px; font-family: 'SF Mono', Menlo, Consolas, monospace; }
 
 /* 窄屏保留完整操作，宽表在卡片内横滚。 */
 @media (max-width: 1300px) {

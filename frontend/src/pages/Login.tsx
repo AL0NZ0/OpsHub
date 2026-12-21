@@ -1,14 +1,18 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Button, Form, Input, message } from 'antd'
 import { ArrowRightOutlined, LockOutlined, UserOutlined } from '@ant-design/icons'
-import { authApi } from '../api'
+import { authApi, systemApi } from '../api'
 import { tokenStore } from '../api/client'
 import { firstAllowedPath, getSession, loadSession } from '../auth'
 
 export default function Login() {
   const nav = useNavigate()
   const [loading, setLoading] = useState(false)
+  const [version, setVersion] = useState('')
+  useEffect(() => {
+    systemApi.version().then((r) => setVersion(r.version || '')).catch(() => {})
+  }, [])
 
   const onFinish = async (v: { username: string; password: string }) => {
     setLoading(true)
@@ -80,6 +84,7 @@ export default function Login() {
               登录 <ArrowRightOutlined />
             </Button>
           </Form>
+          {version && <div className="login-version">OpsHub v{version}</div>}
         </div>
       </section>
     </main>

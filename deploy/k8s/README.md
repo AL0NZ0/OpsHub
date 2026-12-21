@@ -4,8 +4,8 @@
 
 ```bash
 # 1. 构建并推送镜像（仓库根目录；使用私有仓库时修改 overlays 里的 images.newName）
-docker build -f deploy/Dockerfile -t opshub:1.0.0 .
-# docker tag opshub:1.0.0 registry.example.com/opshub:1.0.0 && docker push registry.example.com/opshub:1.0.0
+docker build -f deploy/Dockerfile -t opshub:1.0.1 .
+# docker tag opshub:1.0.1 registry.example.com/opshub:1.0.1 && docker push registry.example.com/opshub:1.0.1
 
 # 2. 命名空间 + 外部数据库连接信息与共享密钥
 kubectl apply -f deploy/k8s/base/namespace.yaml
@@ -26,6 +26,6 @@ kubectl apply -f deploy/k8s/ingress.example.yaml
 ```
 
 - 详细说明（环境变量、多副本原理、升级回滚、备份、安全清单）见 [docs/DEPLOY.md](../../docs/DEPLOY.md)。
-- 两个 overlay 的 `images[].newTag` 默认 `1.0.0`；升级改 tag 后重新 `apply -k` 即可滚动更新。
+- 两个 overlay 的 `images[].newTag` 默认 `1.0.1`；升级改 tag 后重新 `apply -k` 即可滚动更新。
 - 可选挂载 Ansible `known_hosts`：`kubectl -n opshub create configmap opshub-known-hosts --from-file=known_hosts=$HOME/.ssh/known_hosts`。
 - 不要修改 `OPSHUB_ENCRYPT_KEY` / `OPSHUB_JWT_SECRET` 已有值；多副本必须使用同一个 Secret。
