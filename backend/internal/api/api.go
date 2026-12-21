@@ -139,6 +139,7 @@ func (s *Server) buildRouter() *gin.Engine {
 
 		protected.GET("/alerts", s.perm("alerts:view"), s.listAlerts)
 		protected.GET("/alerts/stats", s.perm("alerts:view"), s.alertStats)
+		protected.GET("/alerts/ingest-info", s.perm("alerts:view"), s.alertIngestInfo)
 		protected.GET("/alerts/:id", s.perm("alerts:view"), s.getAlert)
 		protected.GET("/alert-targets", s.perm("alerts:view"), s.listAlertTargets)
 		protected.POST("/alert-targets", s.perm("alerts:manage"), s.createAlertTarget)
@@ -294,6 +295,8 @@ func failErr(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		Fail(c, 404, "资源不存在")
+	case errors.Is(err, store.ErrConflict):
+		Fail(c, 409, "配置已被修改，请刷新后重试")
 	case errors.Is(err, kube.ErrBadRequest):
 		Fail(c, 400, err.Error())
 	case errors.Is(err, kube.ErrConflict):

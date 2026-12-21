@@ -2,7 +2,7 @@ import { useRemote } from '../hooks'
 import LoadError from '../components/LoadError'
 import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { Button, Collapse, Empty, Form, Input, InputNumber, Modal, Select, Spin, Switch, Tag, Tooltip, message } from 'antd'
+import { Alert, Button, Checkbox, Collapse, Empty, Form, Input, InputNumber, Modal, Select, Spin, Switch, Tag, Tooltip, message } from 'antd'
 import { DeleteOutlined, EditOutlined, LineChartOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import { DATASOURCES_EVENT, datasourceApi, type DataSource } from '../api'
 import { DS_TYPE_META, dsTypeMeta } from '../dsMeta'
@@ -68,7 +68,7 @@ function DataSourceModal({ open, editing, initialType, hasAny, onClose, onSaved 
 
   useEffect(() => {
     if (!open) return
-    setAdvancedOpen(false)
+    setAdvancedOpen(!!editing?.extra?.requiresReview)
     form.resetFields()
     if (editing) {
       form.setFieldsValue({
@@ -106,13 +106,17 @@ function DataSourceModal({ open, editing, initialType, hasAny, onClose, onSaved 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, editing, initialType])
 
-  const baseURL = url.trim().replace(/\/+$/, '')
-  const urlChanged = isLog && editing?.hasSecret && editing.authType === authType &&
+  const username: string = Form.useWatch('username', form) || ''
+  const root = url.trim().replace(/\/+$/, '')
+  const baseURL = isES ? root : root.replace(isLoki ? /\/loki\/api\/v1$/i : /\/api\/v1$/i, '')
+  const urlChanged = editing?.hasSecret && editing.authType === authType &&
     editing.url !== (/^https?:\/\//.test(baseURL) ? baseURL : `http://${baseURL}`)
-  const secretRequired = !editing || editing.authType !== authType || !editing.hasSecret || !!urlChanged
-  const secretHint = urlChanged ? '服务地址已变化，请重新填写凭据。' : !secretRequired ? '已配置凭据，留空保持不变' : undefined
+  const userChanged = editing && authType === 'basic' && editing.username !== username.trim()
+  const secretRequired = !editing || editing.authType !== authType || !editing.hasSecret || !!urlChanged || !!userChanged
+  const secretHint = urlChanged ? '服务地址已变化，请重新填写凭据。' : userChanged ? '用户名已变化，请重新填写密码。' : !secretRequired ? '已配置凭据，留空保持不变' : undefined
 
   const submit = async () => {
+    if (saving) return
     let v: any
     try {
       v = await form.validateFields()
@@ -131,6 +135,8 @@ function DataSourceModal({ open, editing, initialType, hasAny, onClose, onSaved 
         extra.messageField = v.messageField.trim()
       }
       const data: Record<string, any> = {
+        updatedAt: editing?.updatedAt,
+        confirmReplaceHidden: v.confirmReplaceHidden || undefined,
         name: v.name.trim(),
         type: v.type,
         url: v.url.trim(),
@@ -157,7 +163,8 @@ function DataSourceModal({ open, editing, initialType, hasAny, onClose, onSaved 
       title={editing ? '编辑数据源' : '新增数据源'}
       open={open}
       onOk={submit}
-      onCancel={onClose}
+      onCancel={() => { if (!saving) onClose() }}
+      cancelButtonProps={{ disabled: saving }}
       afterClose={() => form.resetFields(['secret'])}
       confirmLoading={saving}
       width={640}
@@ -167,11 +174,17 @@ function DataSourceModal({ open, editing, initialType, hasAny, onClose, onSaved 
       destroyOnHidden
       forceRender
     >
-      <Form form={form} layout="vertical" style={{ marginTop: 12 }}
+      <Form form={form} disabled={saving} layout="vertical" style={{ marginTop: 12 }}
         onValuesChange={fields => {
           if ('type' in fields) form.setFieldsValue({ url: '', authType: 'none', username: '', secret: '', headersText: '' })
           if ('authType' in fields) form.setFieldsValue({ username: '', secret: '' })
         }}>
+        {editing?.extra?.requiresReview && <>
+          <Alert showIcon type="warning" message="旧配置含已隐藏的地址或请求头。请重新填写所需的认证和请求头，留空会清除原请求头。" />
+          <Form.Item name="confirmReplaceHidden" valuePropName="checked" rules={[{ validator: (_, v) => v ? Promise.resolve() : Promise.reject(new Error('请先确认覆盖已隐藏的配置')) }]}>
+            <Checkbox>确认用本次填写的配置替换已隐藏的内容</Checkbox>
+          </Form.Item>
+        </>}
         <Form.Item name="type" label="数据源类型" rules={[{ required: true, message: '请选择类型' }]} extra={typeMeta.desc}>
           <Select
             disabled={!!editing}
@@ -281,7 +294,7 @@ function DataSourceModal({ open, editing, initialType, hasAny, onClose, onSaved 
                     name="headersText"
                     label="自定义请求头（可选）"
                     extra="每行一个 Key: Value。请求头会明文保存，仅填写可公开的内容。"
-                    rules={isLog ? [{ validator: async (_, value) => validatePublicHeaders(value) }] : []}
+                    rules={[{ validator: async (_, value) => validatePublicHeaders(value) }]}
                   >
                     <Input.TextArea rows={2} className="mono" placeholder={'X-Scope-OrgID: tenant-a'} spellCheck={false} />
                   </Form.Item>

@@ -331,13 +331,13 @@ func (s *Store) UpdateAlertTarget(ctx context.Context, t *AlertTarget) (*AlertTa
 		return nil, ErrNotFound
 	}
 	ct, err := s.Pool.Exec(ctx, `UPDATE alert_forward_targets SET name=$2, url=$3, secret=$4, headers=$5, enabled=$6,
-		filter_source=$7, filter_severity=$8, updated_at=now() WHERE id=$1`,
-		t.ID, t.Name, t.URL, t.Secret, jsonb(t.Headers), t.Enabled, t.FilterSource, t.FilterSeverity)
+		filter_source=$7, filter_severity=$8, updated_at=now() WHERE id=$1 AND updated_at=$9`,
+		t.ID, t.Name, t.URL, t.Secret, jsonb(t.Headers), t.Enabled, t.FilterSource, t.FilterSeverity, t.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
 	if ct.RowsAffected() == 0 {
-		return nil, ErrNotFound
+		return nil, ErrConflict
 	}
 	return s.GetAlertTarget(ctx, t.ID)
 }

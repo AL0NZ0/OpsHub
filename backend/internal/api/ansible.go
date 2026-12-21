@@ -107,7 +107,12 @@ func (s *Server) registerAnsible(protected *gin.RouterGroup) {
 	})
 	a.POST("/jobs/:id/cancel", s.perm("ansible:run"), func(c *gin.Context) {
 		id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
-		if !s.Automation.Cancel(id) {
+		ok, err := s.Automation.Cancel(id)
+		if err != nil {
+			Fail(c, 503, "无法确认停止请求，请刷新任务状态后重试")
+			return
+		}
+		if !ok {
 			Fail(c, 409, "任务不存在或已结束")
 			return
 		}
@@ -123,8 +128,10 @@ func automationResult(c *gin.Context, v any, err error) {
 		OK(c, v)
 	case errors.Is(err, pgx.ErrNoRows):
 		Fail(c, 409, "数据已被修改或删除，请刷新后重试")
-	case errors.Is(err, ansible.ErrBusy):
+	case errors.Is(err, store.ErrQueueFull):
 		Fail(c, 429, err.Error())
+	case errors.Is(err, ansible.ErrUnavailable):
+		Fail(c, 503, err.Error())
 	case errors.As(err, &db) && db.Code == "23505":
 		Fail(c, 409, "名称或主机地址与端口组合已存在")
 	case errors.As(err, &db) && strings.HasPrefix(db.Code, "22"):
@@ -351,7 +358,7 @@ type runRequest struct {
 	Playbook   selection      `json:"playbook"`
 	Credential selection      `json:"credential"`
 	Hosts      []selection    `json:"hosts"`
-	Check      bool           `json:"check"`
+	Check      *bool          `json:"check"`
 	Forks      int            `json:"forks"`
 	Timeout    int            `json:"timeout"`
 	Tags       string         `json:"tags"`
@@ -367,11 +374,15 @@ func (s *Server) startJob(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
+	if req.Check == nil {
+		Fail(c, 400, "请显式指定执行模式 check，true 为预演，false 为正式执行")
+		return
+	}
 	if len(req.Hosts) < 1 || len(req.Hosts) > 200 || req.Credential.ID == "" || req.Playbook.ID == "" {
 		Fail(c, 400, "请选择剧本、凭据和 1–200 台目标主机")
 		return
 	}
-	spec := store.JobSpec{Check: req.Check, Forks: req.Forks, Timeout: req.Timeout, Tags: strings.TrimSpace(req.Tags), Vars: req.Vars, Count: len(req.Hosts)}
+	spec := store.JobSpec{Check: *req.Check, Forks: req.Forks, Timeout: req.Timeout, Tags: strings.TrimSpace(req.Tags), Vars: req.Vars, Count: len(req.Hosts)}
 	if err := ansible.ValidateOptions(spec); err != nil {
 		Fail(c, 400, err.Error())
 		return
@@ -425,6 +436,6 @@ func (s *Server) startJob(c *gin.Context) {
 			return
 		}
 	}
-	id, err := s.Automation.Submit(ctx, spec, c.GetString("username"))
-	automationResult(c, gin.H{"id": id}, err)
+	result, err := s.Automation.Submit(ctx, spec, c.GetString("username"))
+	automationResult(c, result, err)
 }

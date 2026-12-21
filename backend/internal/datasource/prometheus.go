@@ -95,7 +95,10 @@ func dataSourceHTTP(ds *store.DataSource) *http.Client {
 	if ds.InsecureTLS {
 		tr = dsInsecureTransport
 	}
-	return &http.Client{Timeout: timeout, Transport: tr}
+	return &http.Client{Timeout: timeout, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error {
+		// 不向重定向地址转交认证头、租户头或查询内容。
+		return http.ErrUseLastResponse
+	}}
 }
 
 // NewPromClient 依据数据源的地址、认证方式与 Extra 选项构建客户端。

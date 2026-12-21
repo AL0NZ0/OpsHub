@@ -98,7 +98,6 @@ func hasControlChars(s string) bool {
 // NewLokiClient 依据数据源配置构建 Loki HTTP API 客户端；仅请求配置地址下的 /loki/api/v1 路径并禁用重定向。
 func NewLokiClient(ds *store.DataSource, secret string) (*LokiClient, error) {
 	client := dataSourceHTTP(ds)
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	base := strings.TrimRight(ds.URL, "/")
 	req, err := http.NewRequest(http.MethodGet, base+"/loki/api/v1/labels", nil)
 	if err != nil {

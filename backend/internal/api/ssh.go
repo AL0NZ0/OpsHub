@@ -299,7 +299,12 @@ func (s *Server) terminal(c *gin.Context) {
 	ws.SetReadLimit(128 << 10)
 	out := &socketOutput{conn: ws}
 	fail := func(msg string) { c.Set("audit_result", "failed"); out.control("error", msg) }
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Hour)
+	login := c.MustGet("session").(store.Session)
+	deadline := time.Now().Add(2 * time.Hour)
+	if login.ExpiresAt.Before(deadline) {
+		deadline = login.ExpiresAt
+	}
+	ctx, cancel := context.WithDeadline(c.Request.Context(), deadline)
 	defer cancel()
 	client, err := s.connectSSH(c, ctx, t)
 	if err != nil {
@@ -327,11 +332,8 @@ func (s *Server) terminal(c *gin.Context) {
 	setup.Stop()
 	out.control("ready", "")
 	go func() { session.Wait(); out.control("exit", "远端已结束会话"); cancel() }()
-	uid := c.GetString("uid")
-	exp, _ := c.Get("expires")
-	deadline, _ := exp.(time.Time)
 	go func() {
-		tick := time.NewTicker(25 * time.Second)
+		tick := time.NewTicker(terminalRecheckInterval)
 		defer tick.Stop()
 		for {
 			select {
@@ -342,7 +344,7 @@ func (s *Server) terminal(c *gin.Context) {
 					cancel()
 					return
 				}
-				if !s.stillAllowed(ctx, t, uid, deadline) {
+				if !s.stillAllowed(ctx, t, login) {
 					out.control("exit", "权限、主机或凭据已变化，请重新连接")
 					cancel()
 					return
@@ -375,14 +377,11 @@ func (s *Server) terminal(c *gin.Context) {
 	}
 }
 
-func (s *Server) stillAllowed(ctx context.Context, t *remoteTarget, uid string, exp time.Time) bool {
+func (s *Server) stillAllowed(ctx context.Context, t *remoteTarget, session store.Session) bool {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if !exp.IsZero() && time.Now().After(exp) {
-		return false
-	}
-	ua, err := s.store.GetUserAccess(ctx, uid)
-	if err != nil || ua.Disabled || !buildPrincipal(ua).Can("ssh:terminal") {
+	ua, err := s.store.GetSessionAccess(ctx, session)
+	if err != nil || !buildPrincipal(ua).Can("ssh:terminal") {
 		return false
 	}
 	h, err := s.store.Hosts(ctx, []string{t.host.ID})

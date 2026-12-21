@@ -1,6 +1,9 @@
 package api
 
 import (
+	"container/list"
+	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"net/http"
 	"strings"
@@ -15,59 +18,93 @@ import (
 )
 
 const cookieName = "opshub_token"
+const terminalRecheckInterval = 25 * time.Second
 
 type claims struct {
 	UID      string `json:"uid"`
 	Username string `json:"username"`
+	Version  int64  `json:"ver"`
 	jwt.RegisteredClaims
 }
 
 func (s *Server) signToken(u *store.User) (string, time.Time, error) {
-	exp := time.Now().Add(12 * time.Hour)
+	now := time.Now().Truncate(time.Second)
+	exp := now.Add(12 * time.Hour)
 	t := jwt.NewWithClaims(jwt.SigningMethodHS256, claims{
-		UID: u.ID, Username: u.Username,
-		RegisteredClaims: jwt.RegisteredClaims{Subject: u.ID, ExpiresAt: jwt.NewNumericDate(exp), IssuedAt: jwt.NewNumericDate(time.Now())},
+		UID: u.ID, Username: u.Username, Version: u.SessionVersion,
+		RegisteredClaims: jwt.RegisteredClaims{ID: rand.Text(), Subject: u.ID, ExpiresAt: jwt.NewNumericDate(exp), IssuedAt: jwt.NewNumericDate(now)},
 	})
 	tok, err := t.SignedString(s.cfg.JWTSecret)
 	return tok, exp, err
 }
 
-// 登录失败限速：按 IP+用户名 简单计数，60s 窗口内 10 次失败后冷却。
-type loginLimiter struct {
-	mu       sync.Mutex
-	attempts map[string][]time.Time
+const (
+	loginLimit   = 10
+	maxLoginKeys = 4096
+)
+
+type loginWindow struct {
+	key   [32]byte
+	times []time.Time
 }
 
-func (l *loginLimiter) allow(key string) bool {
+// 只保存 IP+用户名的摘要；按最后尝试时间回收，容量用满时淘汰最早的键。
+type loginLimiter struct {
+	mu       sync.Mutex
+	attempts map[[32]byte]*list.Element
+	recent   list.List
+}
+
+func (l *loginLimiter) allow(key [32]byte) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.attempts == nil {
-		l.attempts = map[string][]time.Time{}
+		l.attempts = make(map[[32]byte]*list.Element)
 	}
-	cutoff := time.Now().Add(-60 * time.Second)
-	kept := l.attempts[key][:0]
-	for _, t := range l.attempts[key] {
+	now := time.Now()
+	cutoff := now.Add(-time.Minute)
+	for l.recent.Len() > 0 {
+		oldest := l.recent.Back().Value.(*loginWindow)
+		if oldest.times[len(oldest.times)-1].After(cutoff) {
+			break
+		}
+		l.remove(oldest.key)
+	}
+	elem := l.attempts[key]
+	if elem == nil {
+		if l.recent.Len() >= maxLoginKeys {
+			l.remove(l.recent.Back().Value.(*loginWindow).key)
+		}
+		elem = l.recent.PushFront(&loginWindow{key: key})
+		l.attempts[key] = elem
+	}
+	w := elem.Value.(*loginWindow)
+	kept := w.times[:0]
+	for _, t := range w.times {
 		if t.After(cutoff) {
 			kept = append(kept, t)
 		}
 	}
-	l.attempts[key] = kept
-	return len(kept) < 10
-}
-
-func (l *loginLimiter) fail(key string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.attempts == nil {
-		l.attempts = map[string][]time.Time{}
+	if len(kept) >= loginLimit {
+		return false
 	}
-	l.attempts[key] = append(l.attempts[key], time.Now())
+	// 先占位，避免并发校验同时放行。登录成功后重置窗口。
+	w.times = append(kept, now)
+	l.recent.MoveToFront(elem)
+	return true
 }
 
-func (l *loginLimiter) reset(key string) {
+func (l *loginLimiter) remove(key [32]byte) {
+	if elem := l.attempts[key]; elem != nil {
+		l.recent.Remove(elem)
+		delete(l.attempts, key)
+	}
+}
+
+func (l *loginLimiter) reset(key [32]byte) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	delete(l.attempts, key)
+	l.remove(key)
 }
 
 var limiter = &loginLimiter{}
@@ -82,15 +119,21 @@ func (s *Server) login(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
-	key := c.ClientIP() + "|" + req.Username
+	key := sha256.Sum256([]byte(c.ClientIP() + "|" + req.Username))
 	if !limiter.allow(key) {
+		c.Set("audit_detail", map[string]any{"reason": "rate limited"})
 		Fail(c, http.StatusTooManyRequests, "登录失败次数过多，请 1 分钟后再试")
 		return
 	}
-	u, err := s.store.GetUserByUsername(c.Request.Context(), req.Username)
+	ctx := c.Request.Context()
+	u, err := s.store.GetUserByUsername(ctx, req.Username)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		limiter.reset(key)
+		Fail(c, 503, "登录服务暂不可用，请稍后重试")
+		return
+	}
 	if err != nil || u.Disabled || !crypto.CheckPassword(u.PasswordHash, req.Password) {
-		limiter.fail(key)
-		c.Set("audit_actor", req.Username)
+		// 未通过校验的用户名可能是误填的密码，不能作为审计操作者。
 		c.Set("audit_detail", map[string]any{"reason": "invalid credentials"})
 		Fail(c, http.StatusUnauthorized, "用户名或密码错误")
 		return
@@ -101,7 +144,14 @@ func (s *Server) login(c *gin.Context) {
 		Fail(c, 500, "签发令牌失败")
 		return
 	}
-	_ = s.store.UpdateLastLogin(c.Request.Context(), u.ID)
+	if err := s.store.UpdateLastLogin(ctx, u.ID, u.SessionVersion); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			Fail(c, 401, "账号状态已变化，请重新登录")
+			return
+		}
+		Fail(c, 503, "登录服务暂不可用，请稍后重试")
+		return
+	}
 	c.Set("audit_actor_id", u.ID)
 	c.Set("audit_actor", u.Username)
 	c.Set("audit_actor_role", u.RoleName)
@@ -112,8 +162,17 @@ func (s *Server) login(c *gin.Context) {
 	OK(c, gin.H{"token": tok, "expiresAt": exp.UTC().Format(time.RFC3339), "user": gin.H{"id": u.ID, "username": u.Username, "roleName": u.RoleName}})
 }
 
-func (s *Server) logout(c *gin.Context) {
+func (s *Server) clearAuthCookie(c *gin.Context) {
+	c.SetSameSite(http.SameSiteLaxMode)
 	c.SetCookie(cookieName, "", -1, "/", "", s.cfg.CookieSecure, true)
+}
+
+func (s *Server) logout(c *gin.Context) {
+	s.clearAuthCookie(c)
+	if err := s.store.RevokeSession(c.Request.Context(), c.MustGet("session").(store.Session)); err != nil {
+		Fail(c, 503, "会话撤销失败，请稍后重试")
+		return
+	}
 	OK(c, gin.H{"ok": true})
 }
 
@@ -149,6 +208,10 @@ func (s *Server) changePassword(c *gin.Context) {
 		Fail(c, 400, "新密码至少 8 位")
 		return
 	}
+	if len(req.NewPassword) > 72 {
+		Fail(c, 400, "密码不能超过 72 字节")
+		return
+	}
 	uid := c.GetString("uid")
 	u, err := s.store.GetUser(c.Request.Context(), uid)
 	if err != nil {
@@ -164,11 +227,32 @@ func (s *Server) changePassword(c *gin.Context) {
 		Fail(c, 500, "密码加密失败")
 		return
 	}
-	if err := s.store.UpdatePassword(c.Request.Context(), uid, hash); err != nil {
+	session := c.MustGet("session").(store.Session)
+	if err := s.store.UpdatePassword(c.Request.Context(), uid, hash, session.Version); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			Fail(c, 401, "账号状态已变化，请重新登录")
+			return
+		}
 		Fail(c, 500, "保存失败")
 		return
 	}
+	s.clearAuthCookie(c)
 	OK(c, gin.H{"ok": true})
+}
+
+func (s *Server) parseSession(raw string) (store.Session, bool) {
+	cl := &claims{}
+	tok, err := jwt.ParseWithClaims(raw, cl, func(_ *jwt.Token) (any, error) {
+		return s.cfg.JWTSecret, nil
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired())
+	if err != nil || !tok.Valid || cl.UID == "" || cl.UID != cl.Subject {
+		return store.Session{}, false
+	}
+	// 使用验签后的二进制签名，不依赖原始字符串的编码形式或旧令牌缺失的 jti。
+	return store.Session{
+		UserID: cl.UID, Version: cl.Version, ExpiresAt: cl.ExpiresAt.Time,
+		Fingerprint: sha256.Sum256(tok.Signature),
+	}, true
 }
 
 func (s *Server) authRequired() gin.HandlerFunc {
@@ -186,27 +270,23 @@ func (s *Server) authRequired() gin.HandlerFunc {
 			Fail(c, http.StatusUnauthorized, "未登录或登录已过期")
 			return
 		}
-		cl := &claims{}
-		tok, err := jwt.ParseWithClaims(tokStr, cl, func(t *jwt.Token) (any, error) {
-			if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-				return nil, errors.New("unexpected signing method")
-			}
-			return s.cfg.JWTSecret, nil
-		})
-		if err != nil || !tok.Valid || cl.UID == "" {
+		session, ok := s.parseSession(tokStr)
+		if !ok {
 			Fail(c, http.StatusUnauthorized, "登录已过期，请重新登录")
 			return
 		}
-		ua, err := s.store.GetUserAccess(c.Request.Context(), cl.UID)
-		if err != nil || ua.Disabled {
-			Fail(c, http.StatusUnauthorized, "账号不存在或已禁用，请重新登录")
+		ua, err := s.store.GetSessionAccess(c.Request.Context(), session)
+		if errors.Is(err, store.ErrNotFound) {
+			Fail(c, http.StatusUnauthorized, "登录已失效，请重新登录")
+			return
+		}
+		if err != nil {
+			Fail(c, 503, "登录服务暂不可用，请稍后重试")
 			return
 		}
 		p := buildPrincipal(ua)
 		c.Set("principal", p)
-		if cl.ExpiresAt != nil {
-			c.Set("expires", cl.ExpiresAt.Time)
-		}
+		c.Set("session", session)
 		c.Set("uid", ua.ID)
 		c.Set("username", ua.Username)
 		c.Next()

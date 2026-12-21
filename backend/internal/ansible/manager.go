@@ -16,13 +16,16 @@ import (
 	"opshub/internal/store"
 )
 
-var ErrBusy = errors.New("执行队列已满，请稍后重试")
+var (
+	ErrUnavailable = errors.New("执行器未就绪，请稍后重试")
+	errLeaseLost   = errors.New("执行节点无法续租，已停止控制进程，请核对目标状态")
+)
 
 const (
-	// 每个副本的并发执行数；多副本部署时总并发 = 副本数 × Workers。
-	maxQueuedJobs     = 20
 	heartbeatInterval = 2 * time.Second
 	queuePollInterval = 600 * time.Millisecond
+	// 数据库租约为 30 秒。预留 5 秒终止本地进程，避免失联后仍继续执行。
+	leaseSafetyLimit = 25 * time.Second
 )
 
 // Manager 是基于数据库队列的多副本 Ansible 执行器：
@@ -92,40 +95,27 @@ func (m *Manager) Close() {
 	}
 }
 
-func (m *Manager) Submit(ctx context.Context, spec store.JobSpec, operator string) (int64, error) {
+func (m *Manager) Submit(ctx context.Context, spec store.JobSpec, operator string) (store.JobSubmission, error) {
 	if m.ctx == nil || m.ctx.Err() != nil {
-		return 0, ErrBusy
+		return store.JobSubmission{}, ErrUnavailable
 	}
-	n, err := m.db.CountQueuedJobs(ctx)
-	if err != nil {
-		return 0, err
-	}
-	if n >= maxQueuedJobs {
-		return 0, ErrBusy
-	}
-	return m.db.CreateJob(ctx, spec, operator)
+	return m.db.EnqueueJob(ctx, spec, operator)
 }
 
-// Cancel 可在任意副本调用：本副本正在执行时直接终止进程，排队中或其它副本执行的任务通过数据库标记通知。
-func (m *Manager) Cancel(id int64) bool {
-	if m.ctx == nil || m.ctx.Err() != nil {
-		return false
-	}
-	m.mu.Lock()
-	cancel, local := m.running[id]
-	m.mu.Unlock()
-	if local {
-		cancel()
-		return true
-	}
+// 先持久化停止请求，保证任意副本均能查看状态。本机任务无需等待下次心跳。
+func (m *Manager) Cancel(id int64) (bool, error) {
 	ctx, done := context.WithTimeout(context.Background(), 4*time.Second)
 	defer done()
 	ok, err := m.db.CancelJob(ctx, id)
-	if err != nil {
-		log.Printf("取消 Ansible 任务 %d 失败: %v", id, err)
-		return false
+	m.mu.Lock()
+	cancel, local := m.running[id]
+	m.mu.Unlock()
+	if local && (ok || err != nil) {
+		// 数据库短时不可用时，仍然允许停止本机进程。
+		cancel()
+		return true, nil
 	}
-	return ok
+	return ok, err
 }
 
 func (m *Manager) sleep(d time.Duration) bool {
@@ -141,6 +131,7 @@ func (m *Manager) sleep(d time.Duration) bool {
 
 func (m *Manager) workerLoop() {
 	for m.ctx.Err() == nil {
+		claimStarted := time.Now()
 		job, ok, err := m.db.ClaimJob(m.ctx, m.workerID)
 		if err != nil {
 			if m.ctx.Err() != nil {
@@ -158,7 +149,7 @@ func (m *Manager) workerLoop() {
 			}
 			continue
 		}
-		m.runJob(job)
+		m.runJob(job, claimStarted)
 	}
 }
 
@@ -182,62 +173,76 @@ func (m *Manager) reaperLoop() {
 	}
 }
 
-func (m *Manager) heartbeat(ctx context.Context, id int64, cancel context.CancelFunc, stop <-chan struct{}) {
+func heartbeat(ctx context.Context, id int64, cancel context.CancelCauseFunc, claimStarted time.Time,
+	renew func(context.Context) (alive, cancelRequested bool, err error)) {
 	t := time.NewTicker(heartbeatInterval)
 	defer t.Stop()
+	// 从发出请求时计时，不能把等待数据库响应的时间当作新租期。
+	watchdog := time.AfterFunc(time.Until(claimStarted.Add(leaseSafetyLimit)), func() { cancel(errLeaseLost) })
+	defer watchdog.Stop()
 	for {
 		select {
-		case <-stop:
-			return
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			hctx, hcancel := context.WithTimeout(context.Background(), 4*time.Second)
-			alive, cancelRequested, err := m.db.HeartbeatJob(hctx, id, m.workerID)
+			start := time.Now()
+			hctx, hcancel := context.WithTimeout(ctx, 4*time.Second)
+			alive, cancelRequested, err := renew(hctx)
 			hcancel()
 			if err != nil {
 				if ctx.Err() == nil {
-					log.Printf("Ansible 任务 %d 心跳失败: %v", id, err)
+					log.Printf("Ansible 任务 %d 心跳失败: %T", id, err)
 				}
 				continue
 			}
-			if !alive || cancelRequested {
-				cancel()
+			if !alive {
+				cancel(errLeaseLost)
 				return
 			}
+			if cancelRequested {
+				cancel(context.Canceled)
+				return
+			}
+			watchdog.Reset(time.Until(start.Add(leaseSafetyLimit)))
 		}
 	}
 }
 
-func (m *Manager) runJob(job store.Job) {
+func (m *Manager) runJob(job store.Job, claimStarted time.Time) {
 	id := job.ID
-	ctx, cancel := context.WithCancel(m.ctx)
+	deadline, stop := context.WithTimeout(m.ctx, time.Duration(job.Spec.Timeout)*time.Second)
+	defer stop()
+	ctx, cancel := context.WithCancelCause(deadline)
+	defer cancel(nil)
 	m.mu.Lock()
-	m.running[id] = cancel
+	m.running[id] = func() { cancel(context.Canceled) }
 	m.mu.Unlock()
-	unregister := func() {
-		m.mu.Lock()
-		delete(m.running, id)
-		m.mu.Unlock()
+	if time.Since(claimStarted) >= leaseSafetyLimit {
+		cancel(errLeaseLost)
 	}
-	defer func() {
-		unregister()
-		cancel()
-	}()
-
-	hbStop := make(chan struct{})
-	go m.heartbeat(ctx, id, cancel, hbStop)
+	go heartbeat(ctx, id, cancel, claimStarted, func(ctx context.Context) (bool, bool, error) {
+		return m.db.HeartbeatJob(ctx, id, m.workerID)
+	})
 	state, report := m.execute(ctx, job)
-	close(hbStop)
+	m.mu.Lock()
+	delete(m.running, id)
+	m.mu.Unlock()
+	cause := context.Cause(ctx)
+	cancel(nil)
 	switch {
 	case m.ctx.Err() != nil:
 		state = "failed"
 		report.Message = "服务已停止，请核对目标状态后执行"
-	case errors.Is(ctx.Err(), context.Canceled):
+	case errors.Is(cause, errLeaseLost):
+		state = "failed"
+		report.Message = errLeaseLost.Error()
+	case errors.Is(cause, context.DeadlineExceeded):
+		state = "timeout"
+		report.Message = "任务超时，已停止控制进程，请核对目标状态"
+	case errors.Is(cause, context.Canceled):
 		state = "cancelled"
 		report.Message = "已停止执行，已完成的变更不会回滚，请核对目标状态"
 	}
-	unregister()
 	for attempt := 0; attempt < 3; attempt++ {
 		fctx, fcancel := context.WithTimeout(context.Background(), 4*time.Second)
 		err := m.db.FinishJob(fctx, id, m.workerID, state, report)
@@ -250,10 +255,10 @@ func (m *Manager) runJob(job store.Job) {
 	}
 }
 
-func (m *Manager) progress(id int64, report store.Report) {
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+func (m *Manager) progress(ctx context.Context, id int64, report store.Report) {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	if err := m.db.UpdateJobProgress(ctx, id, m.workerID, report); err != nil && m.ctx.Err() == nil {
+	if err := m.db.UpdateJobProgress(ctx, id, m.workerID, report); err != nil && ctx.Err() == nil {
 		log.Printf("Ansible 任务 %d 进度写入失败: %v", id, err)
 	}
 }
@@ -304,8 +309,6 @@ func (m *Manager) execute(ctx context.Context, job store.Job) (string, store.Rep
 	fail := func(msg string) (string, store.Report) { return "failed", store.Report{Message: msg} }
 	id := job.ID
 	spec := job.Spec
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(spec.Timeout)*time.Second)
-	defer cancel()
 	var ids []string
 	versions := map[string]int{}
 	for _, h := range spec.Hosts {
@@ -335,11 +338,7 @@ func (m *Manager) execute(ctx context.Context, job store.Job) (string, store.Rep
 		return fail("无法解密凭据，请核对平台加密配置")
 	}
 	defer clear(secret)
-	report := m.Runner.Run(ctx, spec, secret, m.jumper(ctx), func(r store.Report) { m.progress(id, r) })
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		report.Message = "任务超时，已停止控制进程，请核对目标状态"
-		return "timeout", report
-	}
+	report := m.Runner.Run(ctx, spec, secret, m.jumper(ctx), func(r store.Report) { m.progress(ctx, id, r) })
 	if report.Message != "" {
 		return "failed", report
 	}

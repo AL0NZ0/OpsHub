@@ -2,7 +2,7 @@ import { Component, Suspense, type ReactNode } from 'react'
 import { Button, Result, Spin } from 'antd'
 import { Navigate, Route, Routes, useNavigate } from 'react-router-dom'
 import { tokenStore } from './api/client'
-import { firstAllowedPath, getSession, useSession } from './auth'
+import { firstAllowedPath, getSession, loadSession, useSession, useSessionError } from './auth'
 import { lazyWithRetry as lazy, isChunkError } from './lazyWithRetry'
 const MainLayout = lazy(() => import('./layouts/MainLayout'))
 const ClusterLayout = lazy(() => import('./layouts/ClusterLayout'))
@@ -26,6 +26,17 @@ const Audit = lazy(() => import('./pages/Audit'))
 
 export function PageLoader() {
   return <div className="page-loading" role="status" aria-label="页面加载中"><Spin /></div>
+}
+
+function SessionPending() {
+  const error = useSessionError()
+  if (!error) return <PageLoader />
+  return (
+    <div role="alert">
+      <Result status="warning" title="无法加载登录信息" subTitle={error}
+        extra={<Button type="primary" onClick={() => void loadSession(true)}>重试</Button>} />
+    </div>
+  )
 }
 
 class PageBoundary extends Component<{children: ReactNode}> {
@@ -75,7 +86,7 @@ export function Forbidden({ perm, message }: { perm?: string; message?: string }
 function Guard({ perm, children }: { perm: string; children: ReactNode }) {
   const s = useSession()
   if (!tokenStore.get()) return <Navigate to="/login" replace />
-  if (!s) return <PageLoader />
+  if (!s) return <SessionPending />
   if (!s.permissions.includes(perm)) return <Forbidden perm={perm} />
   return <>{children}</>
 }
@@ -88,7 +99,7 @@ function RequireAuth({ children }: { children: ReactNode }) {
 function HomeRoute() {
   const s = useSession()
   if (!tokenStore.get()) return <Navigate to="/login" replace />
-  if (!s) return <PageLoader />
+  if (!s) return <SessionPending />
   if (!s.permissions.includes('clusters:view')) {
     const first = firstAllowedPath(s)
     if (first !== '/') return <Navigate to={first} replace />

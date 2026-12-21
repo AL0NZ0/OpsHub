@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // DataSource 是统一数据源模型：type 区分 prometheus / elasticsearch，
@@ -68,6 +70,16 @@ func (s *Store) GetDataSource(ctx context.Context, id string) (*DataSource, erro
 	return scanDataSource(s.Pool.QueryRow(ctx, `SELECT `+dataSourceCols+` FROM data_sources WHERE id=$1`, id))
 }
 
+// 串行化默认源切换（含首次设置），并让仍在编辑旧默认源的客户端收到版本冲突。
+func clearOldDefault(ctx context.Context, tx pgx.Tx, keep string) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, LockDefaultSource); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `UPDATE data_sources SET is_default=false, updated_at=clock_timestamp()
+        WHERE is_default AND id::text <> $1`, keep)
+	return err
+}
+
 func (s *Store) CreateDataSource(ctx context.Context, d *DataSource) (*DataSource, error) {
 	extra, err := json.Marshal(d.Extra)
 	if err != nil {
@@ -79,7 +91,7 @@ func (s *Store) CreateDataSource(ctx context.Context, d *DataSource) (*DataSourc
 	}
 	defer tx.Rollback(ctx)
 	if d.IsDefault {
-		if _, err := tx.Exec(ctx, `UPDATE data_sources SET is_default = false`); err != nil {
+		if err := clearOldDefault(ctx, tx, ""); err != nil {
 			return nil, err
 		}
 	}
@@ -109,24 +121,21 @@ func (s *Store) UpdateDataSource(ctx context.Context, d *DataSource, replaceSecr
 	}
 	defer tx.Rollback(ctx)
 	if d.IsDefault {
-		if _, err := tx.Exec(ctx, `UPDATE data_sources SET is_default = false WHERE id <> $1`, d.ID); err != nil {
+		if err := clearOldDefault(ctx, tx, d.ID); err != nil {
 			return nil, err
 		}
 	}
 	q := `UPDATE data_sources SET name=$2, type=$3, url=$4, auth_type=$5, username=$6, insecure_tls=$7, is_default=$8, note=$9, extra=$10, updated_at=now()`
 	args := []any{d.ID, d.Name, d.Type, d.URL, d.AuthType, d.Username, d.InsecureTLS, d.IsDefault, d.Note, extra}
-	if replaceSecret {
-		q += `, secret_enc=$11 WHERE id=$1`
-		args = append(args, d.SecretEnc)
-	} else {
-		q += ` WHERE id=$1`
-	}
+	// 地址与密钥必须基于同一版本，避免并发修改时把新密钥带回旧地址。
+	q += `, secret_enc=CASE WHEN $11 THEN $12 ELSE secret_enc END WHERE id=$1 AND updated_at=$13`
+	args = append(args, replaceSecret, d.SecretEnc, d.UpdatedAt)
 	ct, err := tx.Exec(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
 	if ct.RowsAffected() == 0 {
-		return nil, ErrNotFound
+		return nil, ErrConflict
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err

@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Alert, Button, Collapse, Form, Input, InputNumber, Modal, Radio, Select, Spin, Steps, Table, Tag, Tooltip, message } from 'antd'
+import { Alert, Button, Checkbox, Collapse, Form, Input, InputNumber, Modal, Radio, Select, Spin, Steps, Table, Tag, Tooltip, message } from 'antd'
 import { automation, type Host, type Catalog, type Options, type Runtime, type Spec } from '../../api/ansible'
+import { ApiError } from '../../api/client'
 
 export interface Preset extends Partial<Options> {
   hosts?: string[]
@@ -50,9 +51,17 @@ function parseVariables(input: string): Record<string, unknown> {
 
 function HostPicker({ targets, all, value = [], onChange }: { targets: Host[]; all: Host[]; value?: string[]; onChange?: (ids: string[]) => void }) {
   const [search, setSearch] = useState('')
-  const rows = targets.filter(h => [h.name, h.address, h.group, h.username].join(' ').toLowerCase().includes(search.trim().toLowerCase()))
+  const [onlySelected, setOnlySelected] = useState(false)
+  const selected = new Set(value)
+  const query = search.trim().toLowerCase()
+  const rows = targets.filter(h => (!onlySelected || selected.has(h.id)) && [h.name, h.address, h.group, h.username].join(' ').toLowerCase().includes(query))
+  const hidden = selected.size - rows.filter(h => selected.has(h.id)).length
   return <>
-    <Input.Search allowClear placeholder="搜索别名、地址、分组或登录用户，可跨组勾选" value={search} onChange={e => setSearch(e.target.value)} />
+    <div className="toolbar" style={{ marginBottom: 10 }}>
+      <Input.Search style={{ flex: 1, minWidth: 190 }} allowClear placeholder="搜索别名、地址、分组或登录用户，可跨组勾选" value={search} onChange={e => setSearch(e.target.value)} />
+      <Checkbox checked={onlySelected} onChange={e => { setOnlySelected(e.target.checked); setSearch('') }}>只看已选</Checkbox>
+    </div>
+    {hidden > 0 && <Alert type="warning" showIcon message={`还有 ${hidden} 台已选主机未显示，仍在执行范围内`} action={<Button size="small" onClick={() => setSearch('')}>清除搜索</Button>} />}
     <Table<Host> size="small" rowKey="id" pagination={false} scroll={{ y: 168, x: 490 }} dataSource={rows}
       rowSelection={{ preserveSelectedRowKeys: true, selectedRowKeys: value, onChange: keys => onChange?.(keys.map(String)) }}
       columns={[{ title: '主机', dataIndex: 'name' }, { title: '地址', dataIndex: 'address' },
@@ -66,6 +75,9 @@ export default function Run({ preset, catalog, runtime, close, submitted }: Prop
   const [form] = Form.useForm()
   const [review, setReview] = useState<Spec>()
   const [busy, setBusy] = useState(false)
+  const submitting = useRef(false)
+  const [confirmed, setConfirmed] = useState(false)
+  const [uncertain, setUncertain] = useState(false)
   const selected: string[] = Form.useWatch('hosts', form) || []
   const checking = Form.useWatch('check', form)
   const targets = catalog?.hosts.filter(h => h.enabled) || []
@@ -92,18 +104,32 @@ export default function Run({ preset, catalog, runtime, close, submitted }: Prop
       } catch { return void message.error('请填写 key=value，含空格的值请用 JSON 对象') }
     }
     if (!vars?.ansible_user && hosts.some(h => !h.username)) return void message.error('请先设置主机登录用户或提供 ansible_user')
+    setConfirmed(false)
     setReview({ playbook, credential, hosts, count: hosts.length, tags: v.tags.trim(), forks: v.forks, timeout: v.timeout, check: v.check, vars })
   }
   async function submit() {
-    if (!review || busy) return
+    if (!review || submitting.current || uncertain || (!review.check && !confirmed)) return
+    submitting.current = true
     setBusy(true)
-    try { submitted((await automation.submit(review)).id) } catch { /* req 已提示 */ } finally { setBusy(false) }
+    try {
+      const result = await automation.submit(review)
+      if (result.reused) message.info(`相同任务 #${result.id} 已在排队或执行，已为你打开，未重复创建`)
+      submitted(result.id)
+    } catch (e) {
+      // HTTP 响应丢失时任务可能已入队，必须先核对执行记录。
+      if (!(e instanceof ApiError) || !e.status || e.status === 408 || e.status >= 500) setUncertain(true)
+    } finally {
+      submitting.current = false
+      setBusy(false)
+    }
   }
-  return <Modal open title="新建执行" onCancel={close} maskClosable={false} width={730} style={{ top: 28 }}
+  return <Modal open title="新建执行" onCancel={close} maskClosable={false} keyboard={!busy} closable={!busy} width={730} style={{ top: 28 }}
     footer={<div className="auto-footer">
-      <Button disabled={busy} onClick={review ? () => setReview(undefined) : close}>{review ? '上一步' : '取消'}</Button>
-      <Button danger={!!review && !review.check} type="primary" disabled={!runtime?.available || missing || !catalog} loading={busy}
-        onClick={review ? submit : form.submit}>{review ? (review.check ? '开始预演' : '确认正式执行') : '核对执行范围'}</Button>
+      {uncertain ? <Link to="/ansible" onClick={close}>查看执行历史</Link> : <>
+        <Button disabled={busy} onClick={review ? () => setReview(undefined) : close}>{review ? '上一步' : '取消'}</Button>
+        <Button danger={!!review && !review.check} type="primary" disabled={!runtime?.available || missing || !catalog || (!!review && !review.check && !confirmed)} loading={busy}
+          onClick={review ? submit : form.submit}>{review ? (review.check ? '开始预演' : '确认正式执行') : '核对执行范围'}</Button>
+      </>}
     </div>}>
     <Steps className="auto-steps" size="small" responsive={false} current={review ? 1 : 0} items={[{ title: '配置任务' }, { title: '确认范围' }]} />
     {runtime && !runtime.available && <Alert showIcon type="error" message="请在后端安装 ansible-core 或配置 OPSHUB_ANSIBLE_PLAYBOOK 后重启服务。" />}
@@ -156,7 +182,8 @@ export default function Run({ preset, catalog, runtime, close, submitted }: Prop
       </> }]} />
     </Form>}
     {review && <div className="auto-review">
-      <Alert showIcon type={review.check ? 'info' : 'warning'} message={review.check ? '即将预演，请确认剧本可信且支持检查模式' : '即将正式执行，可能对目标主机产生实际变更'} />
+      {uncertain ? <Alert showIcon type="warning" message="提交结果未确认，任务可能已创建。请先查看执行历史，避免重复执行。" />
+        : <Alert showIcon type={review.check ? 'info' : 'warning'} message={review.check ? '即将预演，请确认剧本可信且支持检查模式' : '即将正式执行，可能对目标主机产生实际变更'} />}
       {runtime && !runtime.knownHosts && review.hosts.some(h => !h.hostKey) && <Alert showIcon type="warning" message="部分主机暂无公钥。需要远程连接时，请先打开一次 SSH 终端或文件管理自动登记，也可在主机清单预填公钥。" />}
       {(() => {
         // 连接方式在主机清单里配置，这里只做核对提示：混合了直连与跳板时最容易看漏。
@@ -179,6 +206,9 @@ export default function Run({ preset, catalog, runtime, close, submitted }: Prop
         columns={[{ title: '别名', dataIndex: 'name' }, { title: '主机地址', dataIndex: 'address' }, { title: '登录用户', render: (_, h) => String(review.vars?.ansible_user || h.username) }, { title: '端口', dataIndex: 'port', width: 70 },
           { title: '连接', width: 130, render: (_, h) => <JumpTag host={h} hosts={catalog?.hosts || []} /> },
           { title: '分组', dataIndex: 'group', render: s => <Tag>{s}</Tag> }]} />
+      {!review.check && !uncertain && <Checkbox style={{ marginTop: 16 }} checked={confirmed} onChange={e => setConfirmed(e.target.checked)}>
+        已核对 {review.count} 台目标主机和执行参数，确认允许实际变更
+      </Checkbox>}
     </div>}
   </Modal>
 }

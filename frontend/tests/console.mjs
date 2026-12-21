@@ -3,11 +3,13 @@ import { fixtures, exercise, exerciseInventory } from './ansible.mjs'
 import { exerciseDiagnosis } from './diagnose.mjs'
 import { exerciseElasticsearch } from './elasticsearch.mjs'
 import { exerciseInbox } from './alertInbox.mjs'
+import { exerciseAlertTargets } from './alertTargets.mjs'
 import { exerciseAlertRules } from './alertRules.mjs'
 import { exerciseAlertRouting } from './alertRouting.mjs'
 import { exerciseAlertSilences } from './alertSilences.mjs'
 import { exerciseAlertSilencedFilter } from './alertSilencedFilter.mjs'
 import { exerciseSecrets } from './secrets.mjs'
+import { exerciseNavigation } from './navigation.mjs'
 import { exerciseTopology } from './topology.mjs'
 import assert from 'node:assert/strict'
 import { mkdir, readFile } from 'node:fs/promises'
@@ -22,7 +24,8 @@ const browser = await chromium.launch({
   headless: true,
   channel: process.env.OPSHUB_BROWSER || 'msedge',
 })
-const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' })
+const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' })
+const page = await context.newPage()
 page.setDefaultTimeout(7000)
 const errors = []
 const calls = []
@@ -61,6 +64,7 @@ const data = {
   '/clusters/1/k8s/diagnose': { items: [], summary: { total: 0 }, skipped: ['Pod'] },
   '/alert-inbox/unread': { count: 0 },
   '/alerts': { items: [alert], total: 1 }, '/alerts/stats': { total: 1, firing: 1, resolved: 0 },
+  '/alerts/ingest-info': { basePath: '/api/v1/alerts/webhook', tokenRequired: true, tokenHeader: 'X-Webhook-Token', tokenQuery: 'token', tokenBearer: true, sources: ['alertmanager', 'nightingale', 'generic'] },
   '/alerts/a1': { ...alert, raw: { sample: 'raw-detail' } }, '/alert-targets': [], '/alert-forward-logs': [],
   '/alert-silences': { items: [], active: 0, now: '2026-12-18T03:00:00Z' },
   '/dashboards': [board], '/datasources': [ds], '/grafana': [],
@@ -230,8 +234,23 @@ try {
   await visit('/alerts', '.ant-table-row', 'alerts')
   assert(calls.some(s => s.startsWith('/alerts?') && s.includes('compact=1')))
   assert.equal(calls.filter(s => s === '/alerts/stats').length, 1)
+  // 「告警接入地址」必须同时给出地址与「要带 token 的请求头」，否则用户只填 URL 会被 401 静默拒收。
+  assert(!calls.includes('/alerts/ingest-info'))
+  await page.route('**/api/v1/alerts/ingest-info', route => route.fulfill({ status: 503, json: { code: 503, message: '暂时无法获取接入配置' } }), { times: 1 })
+  await text('告警接入地址').click()
+  await page.getByText('暂时无法获取接入配置').waitFor()
+  assert.equal(await page.getByText('本平台未开启 Webhook 鉴权').count(), 0)
+  await page.getByRole('dialog').getByRole('button', { name: /重\s*试/ }).click()
+  await page.getByText('本平台已开启 Webhook 鉴权：推送时必须携带 token').waitFor()
+  await page.getByText('X-Webhook-Token: <你的 OPSHUB_WEBHOOK_TOKEN>').waitFor()
+  await page.getByText(/api\/v1\/alerts\/webhook\/nightingale/).first().waitFor()
+  assert(!/grep |[?]token=/.test(await page.locator('.ant-modal:visible').innerText()))
+  await capture('alert-ingest')
+  await page.locator('.ant-modal-close-x:visible').last().click()
+  await page.getByText('本平台已开启 Webhook 鉴权：推送时必须携带 token').waitFor({ state: 'hidden' })
   await text(alert.title).click()
   await page.getByText(/raw-detail/).waitFor()
+  await exerciseAlertTargets({ page, origin, capture })
   await exerciseInbox({ page, origin, capture })
   await exerciseAlertRules({ origin, page, data, capture })
   await exerciseAlertRouting({ origin, page, data, capture })
@@ -253,6 +272,24 @@ try {
   await next
   await wait(800)
   assert.equal(new URL(page.url()).searchParams.get('expr'), 'up')
+  // 老版本自定义头不回显，保存时必须显式确认覆盖。
+  const legacy = { ...ds, extra: { requiresReview: true }, updatedAt: '2026-12-19T10:00:00Z' }
+  data['/datasources'] = [legacy]
+  await visit('/datasources', '.ds-card', 'legacy-source')
+  await page.locator('.ds-card').getByRole('button', { name: /编\s*辑/ }).click()
+  const legacyDialog = page.locator('.ant-modal:visible')
+  await legacyDialog.locator('#headersText').waitFor()
+  await legacyDialog.locator('.ant-modal-footer .ant-btn-primary').click()
+  await legacyDialog.getByText('请先确认覆盖已隐藏的配置').waitFor()
+  await legacyDialog.locator('#confirmReplaceHidden').check()
+  await page.route('**/api/v1/datasources/prom', route => route.fulfill({ json: { code: 0, data: ds } }), { times: 1 })
+  const patch = page.waitForRequest(req => req.method() === 'PATCH' && req.url().endsWith('/datasources/prom'))
+  await legacyDialog.locator('.ant-modal-footer .ant-btn-primary').click()
+  const edited = (await patch).postDataJSON()
+  assert.equal(edited.confirmReplaceHidden, true)
+  assert.equal(edited.updatedAt, legacy.updatedAt)
+  await legacyDialog.waitFor({ state: 'hidden' })
+  data['/datasources'] = [ds]
   await exerciseElasticsearch({ origin, page, data, capture, visit })
   await visit('/dashboards/board', '.dash-panel', 'board')
   assert.equal(await page.locator('.dash-panel').count(), 3)
@@ -277,6 +314,7 @@ try {
     await visit('/clusters/1/' + path, '.list-toolbar', path.replace('/', '-'))
   }
   await exercise({ visit, page, capture, text })
+  await exerciseNavigation({ page, origin, data, capture })
   const views = [
     ['/ansible', '.auto-history-table .ant-table-row', 'ansible'], ['/ansible?job=127', '.auto-event', 'ansible-log'],
     ['/ansible/hosts', '.ant-table-row', 'ansible-hosts'],
@@ -321,7 +359,7 @@ try {
   await visit('/ansible?job=127', '.auto-event', 'ansible-readonly-job')
   assert.equal(await text('再次执行').count(), 0)
   assert.deepEqual(errors, [])
-  console.log('PASS login, cluster search/filter/retry, overview, namespaces, metrics, diagnosis and report export, alerts, Prometheus and Elasticsearch queries, Ansible workflows, host groups, CSV import/export and responsive layouts')
+  console.log('PASS login, cluster search/filter/retry, overview, namespaces, metrics, diagnosis and report export, alerts (含静默过滤开关), Prometheus and Elasticsearch queries, Ansible workflows, host groups, CSV import/export and responsive layouts')
 } catch (error) {
   console.error(page.url(), errors, (await page.locator('body').innerText()).slice(0, 460))
   if (shots) await page.screenshot({ path: shots + '/failed.png' })

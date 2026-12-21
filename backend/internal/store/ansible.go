@@ -18,15 +18,15 @@ type Credential struct {
 }
 
 type Host struct {
-	Username  string    `json:"username"`
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Address   string    `json:"address"`
-	Port      int       `json:"port"`
-	Group     string    `json:"group" db:"group_name"`
-	HostKey   string    `json:"hostKey,omitempty" db:"host_key"`
-	Enabled   bool      `json:"enabled"`
-	Version   int       `json:"version"`
+	Username string `json:"username"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Address  string `json:"address"`
+	Port     int    `json:"port"`
+	Group    string `json:"group" db:"group_name"`
+	HostKey  string `json:"hostKey,omitempty" db:"host_key"`
+	Enabled  bool   `json:"enabled"`
+	Version  int    `json:"version"`
 	// 公钥自动轮换痕迹：重装系统导致主机密钥变化时，凭据验证通过后由平台自动更新。
 	KeyRotatedAt   *time.Time `json:"keyRotatedAt,omitempty" db:"key_rotated_at"`
 	KeyRotateCount int        `json:"keyRotateCount" db:"key_rotate_count"`
@@ -84,14 +84,15 @@ type Report struct {
 }
 
 type Job struct {
-	ID         int64      `json:"id"`
-	Operator   string     `json:"operator"`
-	Spec       JobSpec    `json:"spec"`
-	State      string     `json:"state"`
-	Report     Report     `json:"report"`
-	CreatedAt  time.Time  `json:"createdAt" db:"created_at"`
-	StartedAt  *time.Time `json:"startedAt" db:"started_at"`
-	FinishedAt *time.Time `json:"finishedAt" db:"finished_at"`
+	ID              int64      `json:"id"`
+	Operator        string     `json:"operator"`
+	Spec            JobSpec    `json:"spec"`
+	State           string     `json:"state"`
+	CancelRequested bool       `json:"cancelRequested,omitempty" db:"cancel_requested"`
+	Report          Report     `json:"report"`
+	CreatedAt       time.Time  `json:"createdAt" db:"created_at"`
+	StartedAt       *time.Time `json:"startedAt" db:"started_at"`
+	FinishedAt      *time.Time `json:"finishedAt" db:"finished_at"`
 }
 
 func selectRows[T any](ctx context.Context, s *Store, sql string, args ...any) ([]T, error) {
@@ -223,14 +224,47 @@ func (s *Store) DeleteAutomationItem(ctx context.Context, kind, id string, versi
 	return err
 }
 
+const maxQueuedJobs = 20
+
+var ErrQueueFull = errors.New("执行队列已满，请稍后重试")
+
+type JobSubmission struct {
+	ID     int64 `json:"id"`
+	Reused bool  `json:"reused,omitempty"`
+}
+
 func (s *Store) CreateJob(ctx context.Context, spec JobSpec, operator string) (int64, error) {
-	var id int64
-	err := s.Pool.QueryRow(ctx, "INSERT INTO ansible_jobs(spec,operator,state) VALUES($1,$2,'queued') RETURNING id", spec, operator).Scan(&id)
-	return id, err
+	result, err := s.EnqueueJob(ctx, spec, operator)
+	return result.ID, err
+}
+
+// 在同一事务里串行化提交，避免多个副本同时看到最后一个空位。
+// 同一发起人重提完全相同的在途任务时，返回已有任务供跟踪。结束后可正常重跑。
+func (s *Store) EnqueueJob(ctx context.Context, spec JobSpec, operator string) (JobSubmission, error) {
+	var result JobSubmission
+	err := pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", LockAnsibleQueue); err != nil {
+			return err
+		}
+		err := tx.QueryRow(ctx, `SELECT id FROM ansible_jobs WHERE state IN ('queued','running')
+			AND operator=$1 AND spec=$2 LIMIT 1`, operator, spec).Scan(&result.ID)
+		if !errors.Is(err, pgx.ErrNoRows) {
+			result.Reused = err == nil
+			return err
+		}
+		err = tx.QueryRow(ctx, `INSERT INTO ansible_jobs(spec,operator,state)
+			SELECT $1,$2,'queued' WHERE (SELECT count(*) FROM ansible_jobs WHERE state='queued') < $3
+			RETURNING id`, spec, operator, maxQueuedJobs).Scan(&result.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrQueueFull
+		}
+		return err
+	})
+	return result, err
 }
 
 // jobCols 显式列出 API 结构字段，避免 0009 新增的队列内部列影响 RowToStructByName 扫描。
-const jobCols = "id,operator,spec,state,report,created_at,started_at,finished_at"
+const jobCols = "id,operator,spec,state,cancel_requested,report,created_at,started_at,finished_at"
 
 func (s *Store) Job(ctx context.Context, id int64) (Job, error) {
 	return selectOne[Job](ctx, s, "SELECT "+jobCols+" FROM ansible_jobs WHERE id=$1", id)
@@ -254,15 +288,9 @@ func (s *Store) Jobs(ctx context.Context, state, search string, page int) (JobPa
 	if err != nil {
 		return p, err
 	}
-	p.Items, err = selectRows[Job](ctx, s, `SELECT id,operator,state,created_at,started_at,finished_at,
+	p.Items, err = selectRows[Job](ctx, s, `SELECT id,operator,state,cancel_requested,created_at,started_at,finished_at,
         (spec-'hosts'-'vars') #- '{playbook,content}' AS spec,'{}'::jsonb AS report`+filter+" ORDER BY id DESC LIMIT 15 OFFSET $3", state, search, (page-1)*15)
 	return p, err
-}
-
-func (s *Store) CountQueuedJobs(ctx context.Context) (int, error) {
-	var n int
-	err := s.Pool.QueryRow(ctx, "SELECT count(*) FROM ansible_jobs WHERE state='queued'").Scan(&n)
-	return n, err
 }
 
 // ClaimJob 原子领取最早的一个排队任务：多副本并发调用时依靠 FOR UPDATE SKIP LOCKED
@@ -276,7 +304,7 @@ func (s *Store) ClaimJob(ctx context.Context, workerID string) (Job, bool, error
 		UPDATE ansible_jobs j SET state='running', worker_id=$1,
 			lease_until=now()+interval '30 seconds', started_at=COALESCE(started_at, now())
 		FROM next WHERE j.id=next.id
-		RETURNING j.id, j.operator, j.spec, j.state, j.report, j.created_at, j.started_at, j.finished_at`, workerID)
+		RETURNING j.id, j.operator, j.spec, j.state, j.cancel_requested, j.report, j.created_at, j.started_at, j.finished_at`, workerID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Job{}, false, nil
 	}
@@ -289,32 +317,20 @@ func (s *Store) ClaimJob(ctx context.Context, workerID string) (Job, bool, error
 // CancelJob 取消排队任务，或为正在执行的任务置取消标记（由持有任务的副本通过心跳感知并终止进程）。
 // 任务已结束或不存在时返回 false。
 func (s *Store) CancelJob(ctx context.Context, id int64) (bool, error) {
-	var state string
-	err := s.Pool.QueryRow(ctx, `
-		WITH target AS (
-			SELECT id, state FROM ansible_jobs WHERE id=$1 FOR UPDATE
-		)
-		UPDATE ansible_jobs j SET
-			state = CASE WHEN target.state='queued' THEN 'cancelled' ELSE j.state END,
-			finished_at = CASE WHEN target.state='queued' THEN now() ELSE j.finished_at END,
-			cancel_requested = CASE WHEN target.state='running' THEN true ELSE j.cancel_requested END,
-			lease_until = CASE WHEN target.state='queued' THEN NULL ELSE j.lease_until END,
-			report = CASE WHEN target.state='queued' THEN j.report || '{"message":"已取消排队"}'::jsonb ELSE j.report END
-		FROM target WHERE j.id=target.id AND target.state IN ('queued','running')
-		RETURNING j.state`, id).Scan(&state)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return true, nil
+	tag, err := s.Pool.Exec(ctx, `UPDATE ansible_jobs SET
+		state = CASE WHEN state='queued' THEN 'cancelled' ELSE state END,
+		finished_at = CASE WHEN state='queued' THEN now() ELSE finished_at END,
+		cancel_requested = (state='running'),
+		report = CASE WHEN state='queued' THEN report || '{"message":"已取消排队"}'::jsonb ELSE report END
+		WHERE id=$1 AND state IN ('queued','running')`, id)
+	return tag.RowsAffected() > 0, err
 }
 
 // HeartbeatJob 续期执行租约并读取取消标记；alive=false 表示任务已被其他副本回收或不再归本 worker。
 func (s *Store) HeartbeatJob(ctx context.Context, id int64, workerID string) (alive, cancelRequested bool, err error) {
-	err = s.Pool.QueryRow(ctx, `UPDATE ansible_jobs SET lease_until=now()+interval '30 seconds'
-		WHERE id=$1 AND worker_id=$2 AND state='running' RETURNING cancel_requested`, id, workerID).Scan(&cancelRequested)
+	err = s.Pool.QueryRow(ctx, `UPDATE ansible_jobs SET lease_until=clock_timestamp()+interval '30 seconds'
+		WHERE id=$1 AND worker_id=$2 AND state='running' AND lease_until > clock_timestamp()
+		RETURNING cancel_requested`, id, workerID).Scan(&cancelRequested)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
 	}
@@ -325,8 +341,8 @@ func (s *Store) HeartbeatJob(ctx context.Context, id int64, workerID string) (al
 }
 
 func (s *Store) UpdateJobProgress(ctx context.Context, id int64, workerID string, report Report) error {
-	tag, err := s.Pool.Exec(ctx, `UPDATE ansible_jobs SET report=$3, lease_until=now()+interval '30 seconds'
-		WHERE id=$1 AND worker_id=$2 AND state='running'`, id, workerID, report)
+	tag, err := s.Pool.Exec(ctx, `UPDATE ansible_jobs SET report=$3
+		WHERE id=$1 AND worker_id=$2 AND state='running' AND lease_until > clock_timestamp()`, id, workerID, report)
 	if err == nil && tag.RowsAffected() == 0 {
 		return errors.New("任务已结束或已被回收")
 	}
@@ -335,8 +351,8 @@ func (s *Store) UpdateJobProgress(ctx context.Context, id int64, workerID string
 
 func (s *Store) FinishJob(ctx context.Context, id int64, workerID, state string, report Report) error {
 	tag, err := s.Pool.Exec(ctx, `UPDATE ansible_jobs SET state=$3, report=$4, finished_at=now(),
-		lease_until=NULL, worker_id=''
-		WHERE id=$1 AND worker_id=$2 AND state IN ('queued','running')`, id, workerID, state, report)
+		lease_until=NULL, worker_id='', cancel_requested=false
+		WHERE id=$1 AND worker_id=$2 AND state='running' AND lease_until > clock_timestamp()`, id, workerID, state, report)
 	if err == nil && tag.RowsAffected() == 0 {
 		return errors.New("任务已结束或已被回收")
 	}
@@ -346,7 +362,7 @@ func (s *Store) FinishJob(ctx context.Context, id int64, workerID, state string,
 // RecoverStaleJobs 回收租约已过期的 running 任务（执行副本崩溃/失联），不影响其它副本正在执行的任务。
 func (s *Store) RecoverStaleJobs(ctx context.Context) (int64, error) {
 	tag, err := s.Pool.Exec(ctx, `UPDATE ansible_jobs SET state='failed', finished_at=now(),
-		worker_id='', lease_until=NULL,
+		worker_id='', lease_until=NULL, cancel_requested=false,
 		report=report || '{"message":"执行节点异常中断，请核对目标状态后重试"}'::jsonb
 		WHERE state='running' AND (lease_until IS NULL OR lease_until < now())`)
 	if err != nil {
@@ -358,7 +374,7 @@ func (s *Store) RecoverStaleJobs(ctx context.Context) (int64, error) {
 // RecoverWorkerJobs 在副本优雅关闭时收尾仍标记为 running 的本副本任务。
 func (s *Store) RecoverWorkerJobs(ctx context.Context, workerID string) (int64, error) {
 	tag, err := s.Pool.Exec(ctx, `UPDATE ansible_jobs SET state='failed', finished_at=now(),
-		worker_id='', lease_until=NULL,
+		worker_id='', lease_until=NULL, cancel_requested=false,
 		report=report || '{"message":"服务已停止，请核对目标状态后执行"}'::jsonb
 		WHERE worker_id=$1 AND state='running'`, workerID)
 	if err != nil {

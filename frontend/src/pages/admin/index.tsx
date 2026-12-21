@@ -5,12 +5,15 @@ import { adminApi, type Role, type RoleInput, type UserItem } from '../../api/ad
 import { clusterApi } from '../../api'
 import { useRemote } from '../../hooks'
 import LoadError from '../../components/LoadError'
-import { useSession, loadSession } from '../../auth'
+import { tokenStore } from '../../api/client'
+import { useNavigate } from 'react-router-dom'
+import { clearSession, useSession, loadSession } from '../../auth'
 import { fmtTime } from '../../utils'
 import './style.css'
 
 export default function Admin() {
   const session = useSession()
+  const navigate = useNavigate()
   const [tab, setTab] = useState<'users' | 'roles' | 'settings'>('users')
   const users = useRemote('admin-users', () => adminApi.users())
   const roles = useRemote('admin-roles', () => adminApi.roles())
@@ -63,6 +66,13 @@ export default function Admin() {
       const editing = userModal.editing
       if (editing) {
         await adminApi.updateUser(editing.id, { roleId: v.roleId, disabled: !!v.disabled, ...(v.password ? { password: v.password } : {}) })
+        if (editing.id === session?.id && v.password) {
+          tokenStore.clear()
+          clearSession()
+          navigate('/login', { replace: true })
+          message.success('密码已重置，请使用新密码重新登录', 5)
+          return
+        }
         message.success('用户已更新')
         if (editing.id === session?.id) void loadSession(true)
       } else {
@@ -447,7 +457,7 @@ export default function Admin() {
           <Form.Item
             name="password"
             label={userModal.editing ? '重置密码（可选）' : '初始密码'}
-            extra={userModal.editing ? '留空表示不修改密码；填写则至少 8 位' : '至少 8 位，用户登录后可自行修改'}
+            extra={userModal.editing ? '留空保持原密码，重置后此用户需重新登录' : '至少 8 位，用户登录后可自行修改'}
             rules={userModal.editing ? [{ min: 8, message: '密码至少 8 位' }] : [{ required: true, message: '请输入初始密码' }, { min: 8, message: '密码至少 8 位' }]}
           >
             <Input.Password autoComplete="new-password" placeholder={userModal.editing ? '留空不修改' : '至少 8 位'} />

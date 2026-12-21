@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"golang.org/x/net/http/httpguts"
 
 	"opshub/internal/alerts"
 	"opshub/internal/store"
@@ -25,14 +26,19 @@ func (s *Server) alertWebhook(c *gin.Context) {
 			// 这条错误会直接显示在调用方（夜莺/alertmanager）的推送结果里，
 			// 因此把「缺哪个头」写清楚，避免只看到 401 无从下手。
 			if tok == "" {
-				Fail(c, http.StatusUnauthorized, "未携带 webhook token：请在回调地址的 Headers 里加 X-Webhook-Token，或在 URL 上加 ?token=…")
+				Fail(c, http.StatusUnauthorized, "未携带 webhook token：请在回调地址的 Headers 里加 X-Webhook-Token")
 			} else {
 				Fail(c, http.StatusUnauthorized, "webhook token 不匹配")
 			}
 			return
 		}
 	}
-	body, err := io.ReadAll(io.LimitReader(c.Request.Body, 5<<20))
+	const maxBody = 5 << 20
+	body, err := io.ReadAll(io.LimitReader(c.Request.Body, maxBody+1))
+	if len(body) > maxBody {
+		Fail(c, http.StatusRequestEntityTooLarge, "告警报文不能超过 5 MiB")
+		return
+	}
 	if err != nil {
 		Fail(c, 400, "读取请求体失败")
 		return
@@ -221,85 +227,133 @@ func (s *Server) getAlert(c *gin.Context) {
 	OK(c, s.withSilences(c.Request.Context(), []*store.Alert{a}, true)[0])
 }
 
+// 必须独立于持久化模型，避免通过列表、创建或编辑响应回显 Webhook 凭据。
+type targetView struct {
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	URL            string    `json:"url"`
+	HasSecret      bool      `json:"hasSecret"`
+	HasHeaders     bool      `json:"hasHeaders"`
+	Enabled        bool      `json:"enabled"`
+	FilterSource   string    `json:"filterSource"`
+	FilterSeverity string    `json:"filterSeverity"`
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+func describeTarget(t *store.AlertTarget, manage bool) targetView {
+	label := "••••"
+	if u, err := url.Parse(t.URL); manage && err == nil && u.Host != "" {
+		label = u.Scheme + "://" + u.Host + "/••••"
+	}
+	return targetView{ID: t.ID, Name: t.Name, URL: label, HasSecret: t.Secret != "", HasHeaders: len(t.Headers) > 0,
+		Enabled: t.Enabled, FilterSource: t.FilterSource, FilterSeverity: t.FilterSeverity, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt}
+}
+
 func (s *Server) listAlertTargets(c *gin.Context) {
 	list, err := s.store.ListAlertTargets(c.Request.Context(), false)
 	if err != nil {
-		Fail(c, 500, "查询转发目标失败: "+err.Error())
+		Fail(c, 500, "查询转发目标失败")
 		return
 	}
-	if !principalOf(c).Can("alerts:manage") {
-		for _, t := range list {
-			t.URL = "••••"
-			t.Secret = ""
-			t.Headers = nil
-		}
+	manage := principalOf(c).Can("alerts:manage")
+	out := make([]targetView, 0, len(list))
+	for _, t := range list {
+		out = append(out, describeTarget(t, manage))
 	}
-	OK(c, list)
+	OK(c, out)
 }
 
 type targetReq struct {
 	Name           string            `json:"name"`
 	URL            string            `json:"url"`
-	Secret         string            `json:"secret"`
+	Secret         *string           `json:"secret"`
 	Headers        map[string]string `json:"headers"`
 	Enabled        *bool             `json:"enabled"`
 	FilterSource   string            `json:"filterSource"`
 	FilterSeverity string            `json:"filterSeverity"`
+	UpdatedAt      *time.Time        `json:"updatedAt"`
 }
 
-func validTarget(c *gin.Context, req *targetReq) bool {
-	req.Name = strings.TrimSpace(req.Name)
-	req.URL = strings.TrimSpace(req.URL)
-	if req.Name == "" {
+func (req targetReq) apply(c *gin.Context, t *store.AlertTarget) bool {
+	if req.UpdatedAt != nil && !req.UpdatedAt.Equal(t.UpdatedAt) {
+		failErr(c, store.ErrConflict)
+		return false
+	}
+	t.Name = strings.TrimSpace(req.Name)
+	if t.Name == "" {
 		Fail(c, 400, "名称必填")
 		return false
 	}
-	u, err := url.Parse(req.URL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		Fail(c, 400, "推送地址必须是 http(s) URL")
+	if raw := strings.TrimSpace(req.URL); raw != "" && raw != t.URL {
+		u, err := url.Parse(raw)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || strings.Contains(raw, "••••") {
+			Fail(c, 400, "请填写完整的 HTTP 或 HTTPS 推送地址")
+			return false
+		}
+		if (t.Secret != "" && req.Secret == nil) || (len(t.Headers) > 0 && req.Headers == nil) {
+			Fail(c, 400, "更换推送地址时，请重新填写或明确清除原签名密钥和请求头")
+			return false
+		}
+		t.URL = raw
+	}
+	if t.URL == "" {
+		Fail(c, 400, "推送地址必填")
 		return false
 	}
+	if req.Secret != nil {
+		t.Secret = *req.Secret
+	}
+	if req.Headers != nil {
+		for k, v := range req.Headers {
+			if !httpguts.ValidHeaderFieldName(k) || !httpguts.ValidHeaderFieldValue(v) || strings.EqualFold(k, "X-OpsHub-Signature") {
+				Fail(c, 400, "请求头格式无效或覆盖了平台签名")
+				return false
+			}
+		}
+		t.Headers = req.Headers
+	}
+	if req.Enabled != nil {
+		t.Enabled = *req.Enabled
+	}
+	t.FilterSource = strings.TrimSpace(req.FilterSource)
+	t.FilterSeverity = strings.TrimSpace(req.FilterSeverity)
 	return true
 }
 
 func (s *Server) createAlertTarget(c *gin.Context) {
 	var req targetReq
-	if !bindJSON(c, &req) || !validTarget(c, &req) {
+	t := &store.AlertTarget{Enabled: true, Headers: map[string]string{}}
+	if !bindJSON(c, &req) || !req.apply(c, t) {
 		return
 	}
-	enabled := true
-	if req.Enabled != nil {
-		enabled = *req.Enabled
-	}
-	t, err := s.store.CreateAlertTarget(c.Request.Context(), &store.AlertTarget{
-		Name: req.Name, URL: req.URL, Secret: req.Secret, Headers: req.Headers, Enabled: enabled,
-		FilterSource: strings.TrimSpace(req.FilterSource), FilterSeverity: strings.TrimSpace(req.FilterSeverity),
-	})
+	saved, err := s.store.CreateAlertTarget(c.Request.Context(), t)
 	if err != nil {
-		Fail(c, 500, "创建转发目标失败: "+err.Error())
+		Fail(c, 500, "创建转发目标失败")
 		return
 	}
-	OK(c, t)
+	OK(c, describeTarget(saved, true))
 }
 
 func (s *Server) updateAlertTarget(c *gin.Context) {
 	var req targetReq
-	if !bindJSON(c, &req) || !validTarget(c, &req) {
+	if !bindJSON(c, &req) {
 		return
 	}
-	enabled := true
-	if req.Enabled != nil {
-		enabled = *req.Enabled
-	}
-	t, err := s.store.UpdateAlertTarget(c.Request.Context(), &store.AlertTarget{
-		ID: c.Param("id"), Name: req.Name, URL: req.URL, Secret: req.Secret, Headers: req.Headers, Enabled: enabled,
-		FilterSource: strings.TrimSpace(req.FilterSource), FilterSeverity: strings.TrimSpace(req.FilterSeverity),
-	})
+	t, err := s.store.GetAlertTarget(c.Request.Context(), c.Param("id"))
 	if err != nil {
 		failErr(c, err)
 		return
 	}
-	OK(c, t)
+	if !req.apply(c, t) {
+		return
+	}
+	saved, err := s.store.UpdateAlertTarget(c.Request.Context(), t)
+	if err != nil {
+		failErr(c, err)
+		return
+	}
+	OK(c, describeTarget(saved, true))
 }
 
 func (s *Server) deleteAlertTarget(c *gin.Context) {

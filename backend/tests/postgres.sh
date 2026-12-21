@@ -12,17 +12,19 @@ for _ in {1..30}; do
   if docker exec "$cid" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi
   sleep 1
 done
-export OPSHUB_TEST_DB_URL="postgres://postgres:$POSTGRES_PASSWORD@127.0.0.1:$port/postgres?sslmode=disable"
-go test -v -count=1 -run 'TestPostgres(ClusterAndAlerts|AnsibleLease|AlertRetention)' ./internal/store
 if [[ -x "$PWD/.venv/bin/ansible-playbook" ]]; then
   export OPSHUB_TEST_ANSIBLE="$PWD/.venv/bin/ansible-playbook"
 fi
-go test -v -count=1 -run TestPostgresAnsible ./internal/api
-# 规则状态、路由和通知队列各用独立数据库，避免残留的分发设置影响其他用例。
-for suite in AlertRules AlertRouting AlertPipeline; do
-  docker exec "$cid" createdb -U postgres "test_$suite"
-  pkg=api
-  if [[ "$suite" == AlertRouting ]]; then pkg=alerts; fi
-  OPSHUB_TEST_DB_URL="postgres://postgres:$POSTGRES_PASSWORD@127.0.0.1:$port/test_$suite?sslmode=disable" \
-    go test -race -v -count=1 -run "^TestPostgres${suite}$" "./internal/$pkg"
+
+# 每条集成测试独享一个空库，避免默认管理员、规则、通知和主机状态相互污染。
+# 通过 go test 发现新增套件，避免手写白名单漏掉新功能。可选 UI 端到端用例仍按开关执行。
+for pkg in store alerts api; do
+  suites="$(go test -race -list '^Test(Postgres|RuleSwitchNameWithPercent$)' "./internal/$pkg" | grep '^Test')"
+  while IFS= read -r suite; do
+    if [[ "$suite" == TestPostgresAnsibleUI && "${OPSHUB_TEST_UI:-}" != 1 ]]; then continue; fi
+    db="test_$suite"
+    docker exec "$cid" createdb -U postgres "$db"
+    OPSHUB_TEST_DB_URL="postgres://postgres:$POSTGRES_PASSWORD@127.0.0.1:$port/$db?sslmode=disable" \
+      go test -race -v -count=1 -run "^${suite}$" "./internal/$pkg"
+  done <<< "$suites"
 done

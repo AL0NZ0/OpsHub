@@ -72,7 +72,7 @@ func (s *Server) evaluateRule(ctx context.Context, c store.RuleCheck, at time.Ti
 	ds, err := s.store.GetDataSource(ctx, c.DatasourceID)
 	if err != nil {
 		problem = "无法读取告警数据源"
-	} else if client, err := s.newRuleClient(ds); err != nil {
+	} else if client, err := s.newPromClient(ds); err != nil {
 		problem = err.Error()
 	} else {
 		samples, problem = sampleRule(ctx, client, c.Spec.Rule.Expr, rule, at)

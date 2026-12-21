@@ -27,14 +27,33 @@ const items = ['running', 'success', 'success', 'failed', 'success', 'success', 
   spec: { hosts: hosts.slice(0, 3), credential: credentials[i % 2], playbook: playbooks[i % 5], check: i === 2 || i === 5, forks: 5, timeout: 600, count: 3, tags: '' },
   report: { hosts: { 'web-01': { ...stats, changed: 1 }, 'web-02': { ...stats, changed: 1 }, 'web-03': stats }, events },
 }))
+items[0].startedAt = new Date(Date.now() - 7000)
+items[0].finishedAt = null
 export const fixtures = {
   '/ansible/hosts': hosts, '/ansible/playbooks': playbooks, '/ansible/runtime': { available: true, knownHosts: true },
   '/credentials': credentials, '/ansible/syntax': true,
   '/ansible/jobs': { items, total: 128, counts: { success: 119, failed: 5, running: 1, cancelled: 2, timeout: 1 } },
   '/ansible/jobs/127': items[1],
+  '/ansible/jobs/128': items[0],
 }
 
 export async function exercise({ visit, page, capture, text }) {
+  await visit('/ansible', '.auto-history-table .ant-table-row', 'ansible')
+  assert(!(await page.locator('.auto-history-table').innerText()).includes('NaN'))
+  await page.locator('.auto-link').filter({ hasText: 'Linux 基线巡检' }).first().click()
+  const cancelRoute = '**/api/v1/ansible/jobs/128/cancel'
+  await page.route(cancelRoute, route => {
+    assert.equal(route.request().method(), 'POST')
+    items[0].cancelRequested = true
+    return route.fulfill({ json: { code: 0, data: true } })
+  })
+  await text('停止任务').click()
+  await text('确认停止').click()
+  await page.locator('.auto-detail').getByText('停止中', { exact: true }).waitFor()
+  assert(await page.locator('.auto-detail').getByRole('button', { name: '等待停止' }).isDisabled())
+  await capture('ansible-cancel')
+  await page.unroute(cancelRoute)
+  delete items[0].cancelRequested
   await visit('/ansible', '.auto-history-table .ant-table-row', 'ansible')
   await page.locator('.auto-link').filter({ hasText: '应用目录初始化' }).first().click()
   await page.locator('.auto-event.changed').first().waitFor()
@@ -53,6 +72,10 @@ export async function exercise({ visit, page, capture, text }) {
   await modal.getByText('上一步').click()
   await modal.locator('tr[data-row-key="h1"] input').uncheck()
   await modal.locator('tr[data-row-key="h3"] input').check()
+  await modal.getByPlaceholder(/搜索别名、地址/).fill('api')
+  await modal.getByText(/还有 2 台已选主机未显示/).waitFor()
+  await modal.getByText('只看已选').click()
+  assert.equal(await modal.locator('tr[data-row-key]').count(), 3)
   await modal.locator('#variables').fill('-e "ansible_user=kylin ansible_become_user=root"')
   await modal.locator('#credential').click({ force: true })
   await page.locator('.ant-select-item-option').filter({ hasText: '运维专用' }).click()
@@ -66,6 +89,30 @@ export async function exercise({ visit, page, capture, text }) {
   assert.deepEqual(payload.vars, { ansible_user: 'kylin', ansible_become_user: 'root' })
   assert.equal(payload.check, true)
   await page.locator('.auto-event.changed').first().waitFor()
+  await text('再次执行').click()
+  await modal.getByText('正式执行', { exact: true }).click()
+  await modal.getByText('核对执行范围').click()
+  const submit = modal.getByRole('button', { name: '确认正式执行' })
+  assert(await submit.isDisabled())
+  await modal.getByText(/已核对 3 台目标主机/).click()
+  assert(await submit.isEnabled())
+  await capture('ansible-live-confirm')
+  const runRoute = '**/api/v1/ansible/jobs'
+  await page.route(runRoute, route => route.abort('timedout'))
+  await submit.click()
+  await modal.getByText(/提交结果未确认/).waitFor()
+  assert.equal(await submit.count(), 0)
+  await page.unroute(runRoute)
+  await modal.getByRole('link', { name: '查看执行历史' }).click()
+  await modal.waitFor({ state: 'hidden' })
+  await page.locator('.auto-link').filter({ hasText: '应用目录初始化' }).first().click()
+  await text('再次执行').click()
+  await modal.getByText('核对执行范围').click()
+  await page.route(runRoute, route => route.fulfill({ json: { code: 0, data: { id: 128, reused: true } } }))
+  await modal.getByText('开始预演').click()
+  await page.getByText(/相同任务 #128.*未重复创建/).waitFor()
+  await page.locator('.auto-detail').getByText(/任务详情\s+#128/).waitFor()
+  await page.unroute(runRoute)
   await visit('/ansible/hosts', '.ant-table-row', 'ansible-hosts')
   await page.locator('.ant-table-row .ant-checkbox-input').first().check()
   await page.getByText(/执行所选/).click()

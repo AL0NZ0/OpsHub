@@ -26,6 +26,9 @@ const (
 	LockClusterProber int64 = 0x4f5053480003 // 集群探活选主
 	LockAuditPruner   int64 = 0x4f5053480004 // 审计日志清理选主
 	LockAlertPruner   int64 = 0x4f5053480005 // 过期告警清理选主
+	LockAdminChanges  int64 = 0x4f5053480006 // 串行化可能影响管理员数量的变更
+	LockAnsibleQueue  int64 = 0x4f5053480007 // Ansible 入队串行化
+	LockDefaultSource int64 = 0x4f5053480008 // 仅切换默认数据源时使用
 )
 
 type Store struct {
@@ -156,22 +159,23 @@ func isNoRows(err error) bool { return errors.Is(err, pgx.ErrNoRows) }
 // ---- users ----
 
 type User struct {
-	ID           string     `json:"id"`
-	Username     string     `json:"username"`
-	PasswordHash string     `json:"-"`
-	RoleID       string     `json:"roleId"`
-	RoleName     string     `json:"roleName,omitempty"`
-	Disabled     bool       `json:"disabled"`
-	LastLoginAt  *time.Time `json:"lastLoginAt"`
-	CreatedAt    time.Time  `json:"createdAt"`
-	UpdatedAt    time.Time  `json:"updatedAt"`
+	ID             string     `json:"id"`
+	Username       string     `json:"username"`
+	PasswordHash   string     `json:"-"`
+	SessionVersion int64      `json:"-"`
+	RoleID         string     `json:"roleId"`
+	RoleName       string     `json:"roleName,omitempty"`
+	Disabled       bool       `json:"disabled"`
+	LastLoginAt    *time.Time `json:"lastLoginAt"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
 }
 
-const userCols = `u.id, u.username, u.password_hash, COALESCE(u.role_id::text,''), COALESCE(r.name,''), u.disabled, u.last_login_at, u.created_at, u.updated_at`
+const userCols = `u.id, u.username, u.password_hash, u.session_version, COALESCE(u.role_id::text,''), COALESCE(r.name,''), u.disabled, u.last_login_at, u.created_at, u.updated_at`
 
 func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	u := &User{}
-	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.RoleID, &u.RoleName, &u.Disabled, &u.LastLoginAt, &u.CreatedAt, &u.UpdatedAt)
+	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.SessionVersion, &u.RoleID, &u.RoleName, &u.Disabled, &u.LastLoginAt, &u.CreatedAt, &u.UpdatedAt)
 	if isNoRows(err) {
 		return nil, ErrNotFound
 	}
@@ -193,7 +197,7 @@ func (s *Store) CreateUser(ctx context.Context, username, hash string) (*User, e
 func (s *Store) CreateUserWithRole(ctx context.Context, username, hash, roleID string) (*User, error) {
 	return scanUser(s.Pool.QueryRow(ctx, `INSERT INTO users(username, password_hash, role_id)
 		VALUES ($1, $2, COALESCE(NULLIF($3::text,'')::uuid, (SELECT id FROM roles WHERE name='admin')))
-		RETURNING id, username, password_hash, COALESCE(role_id::text,''),
+		RETURNING id, username, password_hash, session_version, COALESCE(role_id::text,''),
 			(SELECT name FROM roles WHERE roles.id = users.role_id), disabled, last_login_at, created_at, updated_at`, username, hash, roleID))
 }
 
@@ -208,8 +212,13 @@ func (s *Store) GetUser(ctx context.Context, id string) (*User, error) {
 	return scanUser(s.Pool.QueryRow(ctx, `SELECT `+userCols+` FROM users u LEFT JOIN roles r ON r.id = u.role_id WHERE u.id=$1`, id))
 }
 
-func (s *Store) UpdatePassword(ctx context.Context, id, hash string) error {
-	_, err := s.Pool.Exec(ctx, `UPDATE users SET password_hash=$2, updated_at=now() WHERE id=$1`, id, hash)
+// 校验旧密码与生成新散列之间可能发生管理员重置，禁止覆盖较新的密码。
+func (s *Store) UpdatePassword(ctx context.Context, id, hash string, version int64) error {
+	tag, err := s.Pool.Exec(ctx, `UPDATE users SET password_hash=$2, updated_at=now()
+		WHERE id=$1 AND NOT disabled AND session_version=$3`, id, hash, version)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
 	return err
 }
 

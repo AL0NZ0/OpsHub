@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -34,16 +35,18 @@ func (s *Server) dsSecret(ds *store.DataSource) string {
 }
 
 type dsReq struct {
-	Name        string         `json:"name"`
-	Type        string         `json:"type"`
-	URL         string         `json:"url"`
-	AuthType    string         `json:"authType"`
-	Username    string         `json:"username"`
-	Secret      string         `json:"secret"`
-	InsecureTLS bool           `json:"insecureTls"`
-	IsDefault   bool           `json:"isDefault"`
-	Note        string         `json:"note"`
-	Extra       map[string]any `json:"extra"`
+	ConfirmReplaceHidden bool           `json:"confirmReplaceHidden"`
+	Name                 string         `json:"name"`
+	Type                 string         `json:"type"`
+	URL                  string         `json:"url"`
+	AuthType             string         `json:"authType"`
+	Username             string         `json:"username"`
+	Secret               string         `json:"secret"`
+	InsecureTLS          bool           `json:"insecureTls"`
+	IsDefault            bool           `json:"isDefault"`
+	Note                 string         `json:"note"`
+	UpdatedAt            *time.Time     `json:"updatedAt"`
+	Extra                map[string]any `json:"extra"`
 }
 
 func toFloatAny(v any) (float64, bool) {
@@ -60,6 +63,25 @@ func toFloatAny(v any) (float64, bool) {
 	default:
 		return 0, false
 	}
+}
+
+var dsPublicHeader = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+var dsSensitiveHeader = regexp.MustCompile(`(?i)authorization|cookie|token|apikey|secret|password|credential`)
+
+func validateDSHeaders(extra map[string]any) error {
+	if headers, ok := extra["headers"].(map[string]string); ok {
+		for k, v := range headers {
+			key := strings.NewReplacer("-", "", "_", "").Replace(k)
+			if !dsPublicHeader.MatchString(k) || dsSensitiveHeader.MatchString(key) || strings.ContainsAny(v, "\r\n") {
+				return fmt.Errorf("请求头格式无效或包含敏感字段，请通过认证方式保存凭据")
+			}
+			switch strings.ToLower(k) {
+			case "content-length", "transfer-encoding", "host", "content-type", "accept-encoding", "connection", "x-http-method-override":
+				return fmt.Errorf("不允许覆盖该请求头")
+			}
+		}
+	}
+	return nil
 }
 
 // sanitizeDSExtra 只保留约定字段：timeoutSeconds（1-300 秒）与 headers（自定义请求头，例如 X-Scope-OrgID）。
@@ -120,6 +142,7 @@ func (s *Server) parseDSReq(req *dsReq, cur *store.DataSource) (*store.DataSourc
 	}
 	if i := strings.Index(trimmedURL, "://"); i >= 0 {
 		sc := strings.ToLower(trimmedURL[:i])
+		trimmedURL = sc + trimmedURL[i:]
 		if sc != "http" && sc != "https" {
 			return nil, false, fmt.Errorf("数据源地址不合法，需为 http(s)://host:port 形式")
 		}
@@ -136,6 +159,9 @@ func (s *Server) parseDSReq(req *dsReq, cur *store.DataSource) (*store.DataSourc
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, false, fmt.Errorf("数据源地址不合法，需为 http(s)://host:port 形式")
+	}
+	if u.Hostname() == "" || u.User != nil || strings.ContainsAny(req.URL, "?#") {
+		return nil, false, fmt.Errorf("数据源地址不能包含凭据、查询参数或片段")
 	}
 	authType := strings.TrimSpace(strings.ToLower(req.AuthType))
 	if authType == "" {
@@ -154,31 +180,37 @@ func (s *Server) parseDSReq(req *dsReq, cur *store.DataSource) (*store.DataSourc
 	if authType == "basic" && username == "" {
 		return nil, false, fmt.Errorf("基本认证需要填写用户名")
 	}
-	if cur == nil && authType == "bearer" && req.Secret == "" {
-		return nil, false, fmt.Errorf("Bearer Token 认证需要填写 Token")
+
+	if authType != "basic" {
+		username = ""
+		req.Secret = strings.TrimSpace(req.Secret)
+		if strings.ContainsAny(req.Secret, " \t\r\n") {
+			return nil, false, fmt.Errorf("请仅填写 Token 或已编码的 API Key 值，不带认证前缀")
+		}
 	}
-	if cur != nil && cur.AuthType != authType && authType != "none" && req.Secret == "" {
-		return nil, false, fmt.Errorf("切换认证方式时请填写新的密码或 Token")
+	if authType != "none" && req.Secret == "" {
+		if cur == nil || !cur.HasSecret || cur.AuthType != authType {
+			return nil, false, fmt.Errorf("请填写认证凭据")
+		}
+		if cur.URL != rawURL || (authType == "basic" && username != cur.Username) {
+			return nil, false, fmt.Errorf("更换服务地址或用户名时请重新输入认证凭据")
+		}
 	}
 	extra, err := sanitizeDSExtra(req.Extra)
 	if err != nil {
 		return nil, false, err
 	}
-	if typ == "elasticsearch" {
-		if err := validateESConfig(req, cur, u, authType, extra); err != nil {
-			return nil, false, err
-		}
-		if authType != "basic" {
-			username = ""
-		}
+	if err := validateDSHeaders(extra); err != nil {
+		return nil, false, err
 	}
-	if typ == "loki" {
-		if err := validateLokiConfig(req, cur, u, authType, extra); err != nil {
+	if typ == "elasticsearch" {
+		opts, err := datasource.ParseESOptions(req.Extra)
+		if err != nil {
 			return nil, false, err
 		}
-		if authType != "basic" {
-			username = ""
-		}
+		extra["indexPattern"] = opts.IndexPattern
+		extra["timeField"] = opts.TimeField
+		extra["messageField"] = opts.MessageField
 	}
 	ds := &store.DataSource{
 		Name:        name,
@@ -207,6 +239,33 @@ func (s *Server) parseDSReq(req *dsReq, cur *store.DataSource) (*store.DataSourc
 	return ds, replaceSecret, nil
 }
 
+// 历史版本允许在地址和附加请求头中保存认证值。读取时隐藏，覆盖前要求明确确认。
+func hiddenDSSettings(ds *store.DataSource) (hideURL, hideHeaders bool) {
+	u, err := url.Parse(ds.URL)
+	hideURL = err != nil || u.User != nil || strings.ContainsAny(ds.URL, "?#")
+	clean, err := sanitizeDSExtra(ds.Extra)
+	hideHeaders = err != nil || validateDSHeaders(clean) != nil
+	return
+}
+
+// 只处理查询结果，不修改持久化配置。
+func filterDSResponse(ds *store.DataSource, manage bool) {
+	ds.SecretEnc = nil
+	hideURL, hideHeaders := hiddenDSSettings(ds)
+	if hideURL {
+		ds.URL = ""
+	}
+	if hideHeaders || !manage {
+		delete(ds.Extra, "headers")
+	}
+	if manage && (hideURL || hideHeaders) {
+		if ds.Extra == nil {
+			ds.Extra = map[string]any{}
+		}
+		ds.Extra["requiresReview"] = true
+	}
+}
+
 func (s *Server) listDataSources(c *gin.Context) {
 	list, err := s.store.ListDataSources(c.Request.Context())
 	if err != nil {
@@ -222,6 +281,10 @@ func (s *Server) listDataSources(c *gin.Context) {
 		}
 		list = metrics
 	}
+	manage := principalOf(c).Can("datasources:manage")
+	for _, ds := range list {
+		filterDSResponse(ds, manage)
+	}
 	OK(c, list)
 }
 
@@ -235,6 +298,7 @@ func (s *Server) getDataSource(c *gin.Context) {
 		s.deny(c, "datasources:view", "query:view")
 		return
 	}
+	filterDSResponse(ds, principalOf(c).Can("datasources:manage"))
 	OK(c, ds)
 }
 
@@ -257,6 +321,7 @@ func (s *Server) createDataSource(c *gin.Context) {
 		Fail(c, 500, "保存数据源失败: "+err.Error())
 		return
 	}
+	filterDSResponse(created, true)
 	OK(c, created)
 }
 
@@ -270,12 +335,20 @@ func (s *Server) updateDataSource(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
+	if urlHidden, headersHidden := hiddenDSSettings(cur); (urlHidden || headersHidden) && (!req.ConfirmReplaceHidden || req.UpdatedAt == nil) {
+		Fail(c, 409, "旧配置包含已隐藏的地址或请求头，请刷新并确认覆盖")
+		return
+	}
 	ds, replaceSecret, err := s.parseDSReq(&req, cur)
 	if err != nil {
 		Fail(c, 400, err.Error())
 		return
 	}
-	ds.ID = cur.ID
+	if req.UpdatedAt != nil && !req.UpdatedAt.Equal(cur.UpdatedAt) {
+		failErr(c, store.ErrConflict)
+		return
+	}
+	ds.ID, ds.UpdatedAt = cur.ID, cur.UpdatedAt
 	updated, err := s.store.UpdateDataSource(c.Request.Context(), ds, replaceSecret)
 	if err != nil {
 		if pgErr, ok := err.(*pgconn.PgError); ok && pgErr.Code == "23505" {
@@ -285,6 +358,7 @@ func (s *Server) updateDataSource(c *gin.Context) {
 		failErr(c, err)
 		return
 	}
+	filterDSResponse(updated, true)
 	OK(c, updated)
 }
 
@@ -331,13 +405,18 @@ func (s *Server) testDataSource(c *gin.Context) {
 		}
 		OK(c, res)
 	case "prometheus":
-		cli := datasource.NewPromClient(ds, s.dsSecret(ds))
+		cli, err := s.newPromClient(ds)
+		if err != nil {
+			Fail(c, 500, err.Error())
+			return
+		}
 		res, err := cli.Test(c.Request.Context())
 		if err != nil {
 			failDS(c, err)
 			return
 		}
 		res["type"] = ds.Type
+		filterDSResponse(ds, true)
 		res["url"] = ds.URL
 		OK(c, res)
 	default:
@@ -361,6 +440,17 @@ func failDS(c *gin.Context, err error) {
 	failErr(c, err)
 }
 
+func (s *Server) newPromClient(ds *store.DataSource) (*datasource.PromClient, error) {
+	if ds.Type != "prometheus" {
+		return nil, errors.New("需要 Prometheus 数据源")
+	}
+	secret := s.dsSecret(ds)
+	if ds.HasSecret && secret == "" {
+		return nil, errors.New("数据源凭据无法解密，请重新配置")
+	}
+	return datasource.NewPromClient(ds, secret), nil
+}
+
 // promClientFor 取出数据源并构造 Prometheus 客户端（仅 prometheus 类型可用）。
 func (s *Server) promClientFor(c *gin.Context) (*datasource.PromClient, bool) {
 	ds, err := s.store.GetDataSource(c.Request.Context(), c.Param("id"))
@@ -372,7 +462,12 @@ func (s *Server) promClientFor(c *gin.Context) (*datasource.PromClient, bool) {
 		Fail(c, 400, "仅 Prometheus 类型数据源支持 PromQL 查询")
 		return nil, false
 	}
-	return datasource.NewPromClient(ds, s.dsSecret(ds)), true
+	cli, err := s.newPromClient(ds)
+	if err != nil {
+		Fail(c, 500, err.Error())
+		return nil, false
+	}
+	return cli, true
 }
 
 type promInstantReq struct {

@@ -146,8 +146,8 @@ export interface AlertTarget {
   id: string
   name: string
   url: string
-  secret: string
-  headers: Record<string, string>
+  hasSecret: boolean
+  hasHeaders: boolean
   enabled: boolean
   filterSource: string
   filterSeverity: string

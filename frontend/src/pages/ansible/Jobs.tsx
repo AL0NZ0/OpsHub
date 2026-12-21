@@ -19,13 +19,14 @@ const states = {
 }
 const active = (state: State) => state === 'queued' || state === 'running'
 const date = (s: string) => dayjs(s).format('YYYY-MM-DD HH:mm:ss')
-function Badge({ state }: { state: State }) {
+function Badge({ state, cancelRequested }: Pick<Job, 'state' | 'cancelRequested'>) {
+  if (cancelRequested && state === 'running') return <Tag color="warning" icon={<LoadingOutlined />}>停止中</Tag>
   const s = states[state]
   return <Tag color={s.color} icon={s.icon}>{s.name}</Tag>
 }
 function elapsed(job: Summary) {
   if (!job.startedAt) return '—'
-  const n = Math.max(0, dayjs(job.finishedAt).diff(dayjs(job.startedAt), 'second'))
+  const n = Math.max(0, dayjs(job.finishedAt ?? undefined).diff(dayjs(job.startedAt), 'second'))
   return n >= 60 ? Math.floor(n / 60) + ' 分 ' + n % 60 + ' 秒' : n + ' 秒'
 }
 
@@ -84,11 +85,11 @@ export default function Jobs({ catalog, refresh, open }: JobsProps) {
             <button className="auto-link" onClick={() => open(j.id)}>#{j.id}　{j.spec.playbook.name}</button>
             <div className="updated">{dayjs(j.createdAt).format('MM-DD HH:mm')} · {j.spec.count} 台 · {j.spec.check ? '预演' : '正式'}</div>
           </> },
-          { title: '状态', width: 98, render: (_, j) => <Badge state={j.state} /> },
+          { title: '状态', width: 98, render: (_, j) => <Badge state={j.state} cancelRequested={j.cancelRequested} /> },
         ] : [
           { title: '任务编号', width: 85, dataIndex: 'id', render: id => <code>#{id}</code> },
           { title: '剧本', width: '21%', render: (_, j) => <button className="auto-link" onClick={() => open(j.id)}>{j.spec.playbook.name} <small>v{j.spec.playbook.version}</small></button> },
-          { title: '状态', width: 105, render: (_, j) => <Badge state={j.state} /> },
+          { title: '状态', width: 105, render: (_, j) => <Badge state={j.state} cancelRequested={j.cancelRequested} /> },
           { title: '模式', width: 75, render: (_, j) => j.spec.check ? <Tag color="blue">预演</Tag> : '正式' },
           { title: '目标主机', width: 83, render: (_, j) => j.spec.count + ' 台' },
           { title: '发起人', dataIndex: 'operator', ellipsis: true },
@@ -140,12 +141,14 @@ interface DetailProps {
 
 export function JobDetails({ id, close, onUpdate, run }: DetailProps) {
   const [poll, setPoll] = useState(true)
+  const [stopping, setStopping] = useState(false)
   const [host, setHost] = useState('')
   const [tab, setTab] = useState('events')
   const result = useRemote(String(id), signal => automation.job(id, signal), poll ? 1 : 0)
   const job = result.data
   const spec = job?.spec
   const working = job && active(job.state)
+  const pendingStop = working && (stopping || job.cancelRequested)
   useEffect(() => {
     if (job && !active(job.state)) {
       setPoll(false)
@@ -163,9 +166,14 @@ export function JobDetails({ id, close, onUpdate, run }: DetailProps) {
   return <Drawer open width={940} title={'任务详情  #' + id} onClose={close} className="auto-detail"
     extra={<Button size="small" icon={<ReloadOutlined />} onClick={() => result.reload()} aria-label="刷新任务" />}
     footer={<div className="auto-footer">
-      {!can('ansible:run') ? null : working ? <Popconfirm title="停止本次执行？" description="已完成的变更不会回滚，远端任务可能仍在运行。" okText="确认停止"
+      {!can('ansible:run') ? null : pendingStop ? <Button disabled icon={<LoadingOutlined />}>等待停止</Button>
+        : working ? <Popconfirm title="停止本次执行？" description="已完成的变更不会回滚，远端任务可能仍在运行。" okText="确认停止"
         onConfirm={async () => {
-          try { await automation.cancel(id); message.success('已请求停止'); void result.reload() } catch { /* req 已提示 */ }
+          if (pendingStop) return
+          setStopping(true)
+          try { await automation.cancel(id); message.success('已请求停止'); onUpdate() }
+          catch { setStopping(false) }
+          finally { void result.reload() }
         }}><Button danger icon={<StopOutlined />}>停止任务</Button></Popconfirm>
         : job && <>
           {failed.length > 0 && <Button onClick={() => repeat(true)}>仅重试异常主机 ({failed.length})</Button>}
@@ -175,13 +183,14 @@ export function JobDetails({ id, close, onUpdate, run }: DetailProps) {
     <LoadError {...result} />
     {!job && result.loading && <Spin />}
     {job && spec && <>
-      <div className="toolbar auto-headline"><strong>{spec.playbook.name}</strong><Tag>v{spec.playbook.version}</Tag><Badge state={job.state} />
+      <div className="toolbar auto-headline"><strong>{spec.playbook.name}</strong><Tag>v{spec.playbook.version}</Tag><Badge state={job.state} cancelRequested={job.cancelRequested} />
         <Tag color={spec.check ? 'blue' : 'default'}>{spec.check ? '预演' : '正式执行'}</Tag></div>
       <div className="page-desc">{job.operator} 于 {date(job.createdAt)} 发起　·　耗时 {elapsed(job)}　·　{working ? '每秒刷新' : '已结束'}</div>
       <div className="auto-recap">
         <span>目标 <b>{spec.count}</b></span><span>有结果 <b>{executed}</b></span>
         <span>{spec.check ? '预计变更' : '有变更'} <b>{changed}</b></span><span>异常 <b>{failed.length}</b></span>
       </div>
+      {pendingStop && <Alert showIcon type="warning" message="已请求停止，正在等待执行器确认。已完成的变更不会回滚。" />}
       {job.report.message && <Alert showIcon type={job.state === 'cancelled' ? 'warning' : 'error'} message={job.report.message} />}
       <Tabs activeKey={tab} onChange={setTab} items={[
         { key: 'events', label: '执行日志', children: <Events job={job} host={host} setHost={setHost} /> },

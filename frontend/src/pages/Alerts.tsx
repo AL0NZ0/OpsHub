@@ -1,12 +1,13 @@
 import { Suspense, useState } from 'react'
 import { useRemote } from '../hooks'
 import LoadError from '../components/LoadError'
-import { Alert as AntAlert, Button, Form, Input, Modal, Select, Space, Switch, Table, Tabs, Tag, Typography, message } from 'antd'
+import { Alert as AntAlert, Button, Checkbox, Form, Input, Modal, Select, Space, Switch, Table, Tabs, Tag, Typography, message } from 'antd'
 import { PlusOutlined, ReloadOutlined, SendOutlined, StopOutlined } from '@ant-design/icons'
 import { alertApi } from '../api'
 import type { Alert, AlertTarget } from '../api/types'
 import { fmtTime, SEVERITY_COLOR } from '../utils'
 import { can } from '../auth'
+import IngestDialog from './alerts/IngestDialog'
 import { SilenceModal } from './alerts/AlertSilences'
 import { lazyWithRetry as lazy } from '../lazyWithRetry'
 
@@ -37,6 +38,10 @@ export default function Alerts() {
   const [testingId, setTestingId] = useState('')
   const [tForm] = Form.useForm()
 
+  const clearSecret = Form.useWatch('clearSecret', tForm)
+  const clearHeaders = Form.useWatch('clearHeaders', tForm)
+  const replacingURL = !!Form.useWatch('url', tForm)?.trim()
+
   const filters = { limit: pageSize, offset: (page - 1) * pageSize, source, status, severity, search, showSilenced: showSilenced ? 1 : undefined }
   const summary = useRemote('summary', alertApi.stats)
   const alerts = useRemote(tab === 'list' ? JSON.stringify(filters) : null, signal => alertApi.list(filters, signal))
@@ -58,30 +63,29 @@ export default function Alerts() {
 
   const openEdit = (t: AlertTarget) => {
     setEditing(t)
+    tForm.resetFields()
     tForm.setFieldsValue({
       name: t.name,
-      url: t.url,
-      secret: t.secret,
       enabled: t.enabled,
       filterSource: t.filterSource || undefined,
       filterSeverity: t.filterSeverity ? t.filterSeverity.split(',').filter(Boolean) : [],
-      headers: JSON.stringify(t.headers || {}, null, 2),
     })
     setTModal(true)
   }
 
   const submitTarget = async () => {
+    if (saving) return
     let v: any
     try {
       v = await tForm.validateFields()
     } catch {
       return
     }
-    let headers: Record<string, string> = {}
-    if (v.headers && v.headers.trim()) {
+    let headers: Record<string, string> | undefined = v.clearHeaders ? {} : undefined
+    if (!v.clearHeaders && v.headers?.trim()) {
       try {
         headers = JSON.parse(v.headers)
-        if (typeof headers !== 'object' || Array.isArray(headers)) throw new Error('must be object')
+        if (!headers || typeof headers !== 'object' || Array.isArray(headers) || Object.values(headers).some(h => typeof h !== 'string')) throw new Error('must be object')
       } catch {
         message.error('自定义 Header 需为合法 JSON 对象，例如 {"X-Token":"abc"}')
         return
@@ -89,8 +93,9 @@ export default function Alerts() {
     }
     const payload = {
       name: v.name,
-      url: v.url,
-      secret: v.secret || '',
+      url: v.url?.trim() || undefined,
+      updatedAt: editing?.updatedAt,
+      secret: v.clearSecret ? '' : v.secret || undefined,
       enabled: v.enabled !== false,
       filterSource: v.filterSource || '',
       filterSeverity: (v.filterSeverity || []).join(','),
@@ -107,6 +112,8 @@ export default function Alerts() {
       }
       setTModal(false)
       loadTargets()
+    } catch {
+      // API 已提示保存错误，保留输入供修正。
     } finally {
       setSaving(false)
     }
@@ -125,8 +132,6 @@ export default function Alerts() {
     }
   }
 
-  const webhookBase = `${window.location.origin}/api/v1/alerts/webhook`
-
   return (
     <div>
       <div className="page-head">
@@ -136,15 +141,7 @@ export default function Alerts() {
         </div>
         <Button onClick={() => setAddresses(true)}>告警接入地址</Button>
       </div>
-      <Modal title="告警接入地址" open={addresses} onCancel={() => setAddresses(false)} footer={null}>
-        <p>将对应地址配置为 Webhook，使用 POST 发送 JSON 报文。</p>
-        {['alertmanager', 'nightingale', 'generic'].map((source, i) => (
-          <div key={source}>
-            <div className="section-title">{['Alertmanager', '夜莺 Nightingale', '通用格式'][i]}</div>
-            <Typography.Paragraph className="mono" copyable={{ text: webhookBase + '/' + source }}>{webhookBase}/{source}</Typography.Paragraph>
-          </div>
-        ))}
-      </Modal>
+      <IngestDialog open={addresses} onClose={() => setAddresses(false)} />
 
       <LoadError {...summary} />
       <div className="page-card">
@@ -266,7 +263,7 @@ export default function Alerts() {
                       { title: '状态', dataIndex: 'enabled', width: 90, render: (v: boolean) => (v ? <Tag color="success">启用</Tag> : <Tag>停用</Tag>) },
                       { title: '来源过滤', dataIndex: 'filterSource', width: 130, render: (v: string) => v || <span style={{ color: '#86909c' }}>全部</span> },
                       { title: '级别过滤', dataIndex: 'filterSeverity', width: 150, render: (v: string) => v || <span style={{ color: '#86909c' }}>全部</span> },
-                      { title: '签名密钥', dataIndex: 'secret', width: 100, render: (v: string) => (v ? <Tag color="gold">已配置</Tag> : '-') },
+                      { title: '签名密钥', dataIndex: 'hasSecret', width: 100, render: (v: boolean) => (v ? <Tag color="gold">已配置</Tag> : '-') },
                       ...(canManage ? [{
                         title: '操作',
                         width: 200,
@@ -340,20 +337,26 @@ export default function Alerts() {
         />
       </div>
 
-      <Modal title={editing ? '编辑转发目标' : '新增转发目标'} open={tModal} onOk={submitTarget} onCancel={() => setTModal(false)} confirmLoading={saving} width={620} forceRender>
-        <Form form={tForm} layout="vertical" style={{ marginTop: 12 }}>
+      <Modal title={editing ? '编辑转发目标' : '新增转发目标'} open={tModal} onOk={submitTarget} onCancel={() => { if (!saving) setTModal(false) }} cancelButtonProps={{ disabled: saving }} confirmLoading={saving} width={620} forceRender
+        afterClose={() => tForm.resetFields()} styles={{ body: { maxHeight: 'calc(100dvh - 220px)', overflowY: 'auto', paddingRight: 4 } }}>
+        <Form form={tForm} disabled={saving} layout="vertical" style={{ marginTop: 12 }}>
           <Form.Item name="name" label="名称" rules={[{ required: true, message: '请输入名称' }]}>
             <Input placeholder="例如：值班群机器人 / 自建告警网关" />
           </Form.Item>
-          <Form.Item name="url" label="推送地址" rules={[{ required: true, message: '请输入推送地址' }, { type: 'url', message: '需为 http(s) URL' }]}>
-            <Input placeholder="https://your-webhook.example.com/hook" className="mono" />
+          <Form.Item name="url" label="推送地址" rules={[{ required: !editing, whitespace: true, message: '请输入推送地址' }, { type: 'url', message: '需为 http(s) URL' }]}
+            extra={editing ? '留空保留原地址。更换地址后，需重新填写或清除已保存的密钥和请求头。' : undefined}>
+            <Input placeholder={editing?.url || 'https://example.com/hook'} className="mono" autoComplete="off" />
           </Form.Item>
-          <Form.Item name="secret" label="签名密钥（可选）" extra="配置后推送请求会带 X-OpsHub-Signature: sha256=HMAC-SHA256(secret, body)">
-            <Input.Password placeholder="留空不签名" />
+          <Form.Item name="secret" label="签名密钥（可选）" extra="启用后随请求发送 X-OpsHub-Signature 签名。"
+            rules={[{ required: !!editing?.hasSecret && replacingURL && !clearSecret, message: '请重新填写或清除已保存的密钥' }]}>
+            <Input.Password disabled={clearSecret} autoComplete="new-password" placeholder={editing?.hasSecret ? '已配置，留空保持原密钥' : '留空不签名'} />
           </Form.Item>
-          <Form.Item name="headers" label="自定义 Header（JSON 对象，可选）" extra='例如 {"X-Token":"abc"}'>
-            <TextArea rows={3} className="mono" spellCheck={false} />
+          {editing?.hasSecret && <Form.Item name="clearSecret" valuePropName="checked"><Checkbox>清除已保存的密钥</Checkbox></Form.Item>}
+          <Form.Item name="headers" label="自定义 Header（JSON 对象，可选）" extra="填写后将整组替换，值需为字符串。"
+            rules={[{ required: !!editing?.hasHeaders && replacingURL && !clearHeaders, whitespace: true, message: '请重新填写或清除已保存的请求头' }]}>
+            <TextArea rows={3} className="mono" spellCheck={false} disabled={clearHeaders} autoComplete="off" placeholder={editing?.hasHeaders ? '已配置，留空保持原请求头' : '{"X-Tenant":"ops"}'} />
           </Form.Item>
+          {editing?.hasHeaders && <Form.Item name="clearHeaders" valuePropName="checked"><Checkbox>清除已保存的请求头</Checkbox></Form.Item>}
           <div style={{ display: 'flex', gap: 16 }}>
             <Form.Item name="filterSource" label="按来源过滤（留空全部）" style={{ flex: 1 }}>
               <Select allowClear options={[{ value: 'prometheus', label: 'Prometheus 规则' }, { value: 'alertmanager', label: 'Alertmanager' }, { value: 'nightingale', label: 'Nightingale 夜莺' }, { value: 'generic', label: 'Generic' }]} />

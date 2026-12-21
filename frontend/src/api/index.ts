@@ -158,13 +158,21 @@ export const k8sApi = {
 }
 
 // ---------- alerts ----------
+type TargetInput = Pick<AlertTarget, 'name' | 'enabled' | 'filterSource' | 'filterSeverity'> & {
+  url?: string
+  secret?: string
+  headers?: Record<string, string>
+  updatedAt?: string
+}
+
 export const alertApi = {
   list: (params: Record<string, any>, signal?: AbortSignal) => request<{ items: Alert[]; total: number; limit: number; offset: number; hiddenSilenced?: number }>({ signal, url: '/alerts', params: { ...params, compact: 1 } }),
   stats: (signal?: AbortSignal) => request<Record<string, number>>({ signal, url: '/alerts/stats' }),
   get: (id: string, signal?: AbortSignal) => request<Alert>({ signal, url: `/alerts/${id}` }),
+  ingestInfo: (signal?: AbortSignal) => request<{ basePath: string; tokenRequired: boolean; tokenHeader: string; tokenQuery: string; tokenBearer: boolean; sources: string[] }>({ signal, url: '/alerts/ingest-info' }),
   targets: (signal?: AbortSignal) => request<AlertTarget[]>({ signal, url: '/alert-targets' }),
-  createTarget: (data: Partial<AlertTarget>) => req<AlertTarget>({ url: '/alert-targets', method: 'POST', data }),
-  updateTarget: (id: string, data: Partial<AlertTarget>) => req<AlertTarget>({ url: `/alert-targets/${id}`, method: 'PUT', data }),
+  createTarget: (data: TargetInput) => req<AlertTarget>({ url: '/alert-targets', method: 'POST', data }),
+  updateTarget: (id: string, data: TargetInput) => req<AlertTarget>({ url: `/alert-targets/${id}`, method: 'PUT', data }),
   deleteTarget: (id: string) => req({ url: `/alert-targets/${id}`, method: 'DELETE' }),
   testTarget: (id: string) => req<{ ok: boolean; httpStatus: number }>({ url: `/alert-targets/${id}/test`, method: 'POST' }),
   logs: (limit = 50, signal?: AbortSignal) => request<ForwardLog[]>({ signal, url: '/alert-forward-logs', params: { limit } }),

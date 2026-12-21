@@ -15,6 +15,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"opshub/internal/ansible"
 	"opshub/internal/config"
 	"opshub/internal/crypto"
 	"opshub/internal/store"
@@ -61,6 +62,20 @@ func TestImportHostsValidation(t *testing.T) {
 	post("/import", "["+host+","+host+"]", 409, "第 2 条与第 1 条的别名重复")
 	post("/import", strings.Repeat(" ", 12<<20)+"[]", 413, "12 MiB")
 	post("", strings.Repeat(" ", 1<<20)+host, 400, "request body too large")
+}
+
+func TestStartJobRequiresExplicitMode(t *testing.T) {
+	s := &Server{Automation: &ansible.Manager{Runner: ansible.Runner{Binary: "fixture"}}}
+	for _, body := range []string{`{}`, `{"check":null}`, `{"check":true}`, `{"check":false}`} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest("POST", "/ansible/jobs", strings.NewReader(body))
+		s.startJob(c)
+		modeMissing := body == "{}" || strings.Contains(body, "null")
+		if w.Code != 400 || strings.Contains(w.Body.String(), "执行模式") != modeMissing {
+			t.Errorf("unexpected validation for %s: %d %s", body, w.Code, w.Body)
+		}
+	}
 }
 
 func TestPostgresAnsible(t *testing.T) {

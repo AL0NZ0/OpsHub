@@ -304,6 +304,10 @@ func (s *Server) createUser(c *gin.Context) {
 		Fail(c, 400, "初始密码至少 8 位")
 		return
 	}
+	if len(req.Password) > 72 {
+		Fail(c, 400, "密码不能超过 72 字节")
+		return
+	}
 	if req.RoleID == "" {
 		Fail(c, 400, "请选择角色")
 		return
@@ -353,8 +357,6 @@ func (s *Server) updateUser(c *gin.Context) {
 	p := principalOf(c)
 	self := p.UserID == target.ID
 	var roleID string
-	newRoleName := target.RoleName
-	newBuiltinAdmin := target.RoleName == "admin" && target.Role.Builtin
 	if req.RoleID != nil && *req.RoleID != "" && *req.RoleID != target.RoleID {
 		if self {
 			Fail(c, 400, "不能修改自己的角色")
@@ -366,8 +368,6 @@ func (s *Server) updateUser(c *gin.Context) {
 			return
 		}
 		roleID = role.ID
-		newRoleName = role.Name
-		newBuiltinAdmin = role.Name == "admin" && role.Builtin
 	}
 	var disabled *bool
 	if req.Disabled != nil && *req.Disabled != target.Disabled {
@@ -383,6 +383,10 @@ func (s *Server) updateUser(c *gin.Context) {
 			Fail(c, 400, "新密码至少 8 位")
 			return
 		}
+		if len(*req.Password) > 72 {
+			Fail(c, 400, "密码不能超过 72 字节")
+			return
+		}
 		h, err := crypto.HashPassword(*req.Password)
 		if err != nil {
 			Fail(c, 500, "密码加密失败")
@@ -390,33 +394,30 @@ func (s *Server) updateUser(c *gin.Context) {
 		}
 		hash = &h
 	}
-	wasActiveAdmin := target.RoleName == "admin" && target.Role.Builtin && !target.Disabled
-	willBeActiveAdmin := newBuiltinAdmin && !(disabled != nil && *disabled) && !(disabled == nil && target.Disabled)
-	if wasActiveAdmin && !willBeActiveAdmin {
-		n, err := s.store.CountActiveAdminsExcept(ctx, target.ID)
-		if err != nil || n == 0 {
-			Fail(c, 400, "至少保留一个启用中的管理员账号")
-			return
-		}
-	}
 	u, err := s.store.UpdateUser(ctx, target.ID, roleID, disabled, hash)
+	if errors.Is(err, store.ErrLastAdmin) {
+		Fail(c, 400, "至少保留一个启用中的管理员账号")
+		return
+	}
 	if err != nil {
 		failErr(c, err)
 		return
 	}
-	u.RoleName = newRoleName
 	c.Set("audit_target_type", "user")
 	c.Set("audit_target_id", u.ID)
 	c.Set("audit_target_name", u.Username)
 	detail := map[string]any{}
 	if roleID != "" {
-		detail["role"] = newRoleName
+		detail["role"] = u.RoleName
 	}
 	if disabled != nil {
 		detail["disabled"] = *disabled
 	}
 	if hash != nil {
 		detail["passwordReset"] = true
+		if self {
+			s.clearAuthCookie(c)
+		}
 	}
 	c.Set("audit_detail", detail)
 	OK(c, u)
@@ -434,14 +435,11 @@ func (s *Server) deleteUser(c *gin.Context) {
 		Fail(c, 400, "不能删除当前登录账号")
 		return
 	}
-	if target.RoleName == "admin" && target.Role.Builtin && !target.Disabled {
-		n, err := s.store.CountActiveAdminsExcept(ctx, target.ID)
-		if err != nil || n == 0 {
+	if err := s.store.DeleteUser(ctx, target.ID); err != nil {
+		if errors.Is(err, store.ErrLastAdmin) {
 			Fail(c, 400, "至少保留一个启用中的管理员账号")
 			return
 		}
-	}
-	if err := s.store.DeleteUser(ctx, target.ID); err != nil {
 		failErr(c, err)
 		return
 	}

@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { Dropdown, Form, Input, Modal, message } from 'antd'
+import { Dropdown, Form, Input, Modal, message, type MenuProps } from 'antd'
 import { DeploymentUnitOutlined, KeyOutlined, DownOutlined, LockOutlined, LogoutOutlined, AppstoreOutlined, BellOutlined, DashboardOutlined, DatabaseOutlined, LineChartOutlined, TeamOutlined, FileSearchOutlined } from '@ant-design/icons'
 import AlertInbox from '../components/AlertInbox'
 import { authApi } from '../api'
+import { tokenStore } from '../api/client'
 import { clearSession, useSession } from '../auth'
 
 interface Props {
@@ -26,36 +27,38 @@ export default function Header({ children }: Props) {
   const loc = useLocation()
   const session = useSession()
   const [pwdOpen, setPwdOpen] = useState(false)
-  const [form] = Form.useForm()
+  const [form] = Form.useForm<{ oldPassword: string; newPassword: string; confirm: string }>()
   const [saving, setSaving] = useState(false)
   const username = session?.username || localStorage.getItem('opshub_user') || 'admin'
   const perms = session?.permissions || []
   const allowed = (perm: string) => perms.includes(perm)
   const navs = NAVS.filter((n) => allowed(n.perm))
-  const activeKey = navs.find((n) => loc.pathname === n.key || (n.key !== '/' && loc.pathname.startsWith(n.key)))?.key
+  const active = navs.find(n => n.key === '/' ? loc.pathname === '/' || loc.pathname.startsWith('/clusters/')
+    : loc.pathname === n.key || loc.pathname.startsWith(n.key + '/'))
 
-  const menuItems: any[] = []
+  const menuItems: MenuProps['items'] = []
   if (allowed('ansible:view')) menuItems.push({ key: 'keys', icon: <KeyOutlined />, label: '凭据管理' })
   if (allowed('users:manage')) menuItems.push({ key: 'users', icon: <TeamOutlined />, label: '用户与权限' })
   if (allowed('audit:view')) menuItems.push({ key: 'audit', icon: <FileSearchOutlined />, label: '审计日志' })
   if (menuItems.length) menuItems.push({ type: 'divider' })
+  if (session) menuItems.unshift(
+    { key: 'account', disabled: true, label: <span className="account-summary">{username} · {session.roleName}</span> },
+    { type: 'divider' },
+  )
   menuItems.push({ key: 'pwd', icon: <LockOutlined />, label: '修改密码' })
   menuItems.push({ type: 'divider' })
   menuItems.push({ key: 'logout', icon: <LogoutOutlined />, label: '退出登录', danger: true })
 
   const onSubmitPwd = async () => {
-    let v: any
-    try {
-      v = await form.validateFields()
-    } catch {
-      return
-    }
+    if (saving) return
     setSaving(true)
     try {
+      const v = await form.validateFields()
       await authApi.changePassword(v.oldPassword, v.newPassword)
-      message.success('密码已修改')
-      setPwdOpen(false)
-      form.resetFields()
+      tokenStore.clear()
+      clearSession()
+      nav('/login', { replace: true })
+      message.success('密码已修改，请使用新密码重新登录', 5)
     } catch {
       /* 已提示 */
     } finally {
@@ -64,17 +67,29 @@ export default function Header({ children }: Props) {
   }
 
   return (
-    <header className="oh-header">
+    <header className={children ? 'oh-header workspace-header' : 'oh-header'}>
       <Link className="oh-brand" to="/" aria-label="OpsHub 首页">
         <img src="/logo.svg" alt="OpsHub" className="oh-brand-logo-img" width={30} height={30} />
         <span className="oh-brand-name">OpsHub</span>
       </Link>
+      {navs.length > 0 && (
+        <Dropdown trigger={['click']} menu={{
+          items: navs.map(n => ({ key: n.key, icon: n.icon, label: n.label })),
+          onClick: ({ key }) => nav(key),
+          selectedKeys: active ? [active.key] : [],
+        }}>
+          <button type="button" className="nav-switch" aria-label="打开主导航" title="切换功能">
+            <AppstoreOutlined />
+            {!children && <><span>{active?.label || '主导航'}</span><DownOutlined /></>}
+          </button>
+        </Dropdown>
+      )}
       {children ? (
         <nav className="cluster-crumbs" aria-label="当前集群">{children}</nav>
       ) : (
         <nav className="oh-nav" aria-label="主导航">
           {navs.map((n) => (
-            <Link key={n.key} to={n.key} aria-current={activeKey === n.key ? 'page' : undefined} className={`oh-nav-item ${activeKey === n.key ? 'active' : ''}`}>
+            <Link key={n.key} to={n.key} aria-current={active === n ? 'page' : undefined} className={`oh-nav-item ${active === n ? 'active' : ''}`}>
               {n.icon}{n.label}
             </Link>
           ))}
@@ -107,7 +122,8 @@ export default function Header({ children }: Props) {
         </Dropdown>
       </div>
 
-      <Modal title="修改密码" open={pwdOpen} onOk={onSubmitPwd} confirmLoading={saving} onCancel={() => setPwdOpen(false)} destroyOnHidden>
+      <Modal title="修改密码" open={pwdOpen} onOk={onSubmitPwd} confirmLoading={saving} onCancel={() => !saving && setPwdOpen(false)} destroyOnHidden>
+        <div className="page-desc">修改后所有设备均需使用新密码重新登录。</div>
         <Form form={form} preserve={false} layout="vertical" style={{ marginTop: 12 }}>
           <Form.Item name="oldPassword" label="原密码" rules={[{ required: true, message: '请输入原密码' }]}>
             <Input.Password autoComplete="current-password" />

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { request, tokenStore } from './api/client'
 
 export interface Session {
@@ -15,8 +15,14 @@ export interface Session {
 }
 
 let current: Session | null = null
-let loading: Promise<Session | null> | null = null
+let sessionError = ''
+let loading: { token: string; promise: Promise<Session | null> } | null = null
 const listeners = new Set<() => void>()
+
+function subscribe(listener: () => void) {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
 
 function emit() {
   listeners.forEach((fn) => fn())
@@ -26,38 +32,46 @@ export function getSession() {
   return current
 }
 
-export function setSession(s: Session | null) {
+function setSession(s: Session | null, error = '') {
   current = s
+  sessionError = error
   if (s?.username) localStorage.setItem('opshub_user', s.username)
   emit()
 }
 
 /** 拉取当前登录用户的角色、权限与集群范围；同一时刻只会有一次请求。 */
 export function loadSession(force = false): Promise<Session | null> {
-  if (!tokenStore.get()) {
+  const token = tokenStore.get()
+  if (!token) {
     setSession(null)
     return Promise.resolve(null)
   }
   if (!force && current) return Promise.resolve(current)
-  if (loading) return loading
-  loading = request<Session>({ url: '/auth/me' })
+  if (loading?.token === token) return loading.promise
+  if (sessionError) setSession(null)
+  const promise = request<Session>({ url: '/auth/me' })
     .then((s) => {
+      if (tokenStore.get() !== token) return null
       setSession(s)
       return s
     })
-    .catch(() => {
-      setSession(null)
+    .catch((err: unknown) => {
+      if (tokenStore.get() === token) setSession(null, err instanceof Error ? err.message : '登录服务暂不可用')
       return null
     })
     .finally(() => {
-      loading = null
+      if (loading?.token === token) loading = null
     })
-  return loading
+  loading = { token, promise }
+  return promise
 }
 
 export function clearSession() {
-  current = null
-  emit()
+  setSession(null)
+}
+
+export function useSessionError() {
+  return useSyncExternalStore(subscribe, () => sessionError)
 }
 
 export function can(perm: string): boolean {
@@ -75,15 +89,9 @@ export function canAccessCluster(id: string): boolean {
 
 /** 订阅会话变化；首次挂载时若尚未加载会自动触发 /auth/me。 */
 export function useSession(): Session | null {
-  const [s, setS] = useState<Session | null>(current)
+  const s = useSyncExternalStore(subscribe, getSession)
   useEffect(() => {
-    const cb = () => setS(current)
-    listeners.add(cb)
-    if (tokenStore.get() && !current) void loadSession()
-    cb()
-    return () => {
-      listeners.delete(cb)
-    }
+    if (tokenStore.get() && !current && !sessionError) void loadSession()
   }, [])
   return s
 }
@@ -106,7 +114,7 @@ const fallbackOrder: NavPerm[] = [
 
 /** 无首页权限时，登录后进入第一个可访问的入口。 */
 export function firstAllowedPath(s: Session | null): string {
-  if (!s) return '/login'
+  if (!s) return tokenStore.get() ? '/' : '/login'
   const hit = fallbackOrder.find((n) => s.permissions.includes(n.perm))
   return hit ? hit.path : '/no-access'
 }

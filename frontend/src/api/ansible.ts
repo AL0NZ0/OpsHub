@@ -63,11 +63,12 @@ export interface Spec extends Options {
 export interface Job {
   id: number
   state: State
+  cancelRequested?: boolean
   spec: Spec
   operator: string
   createdAt: string
-  startedAt?: string
-  finishedAt?: string
+  startedAt?: string | null
+  finishedAt?: string | null
   report: { message: string; events?: Event[]; hosts?: Record<string, Recap>; dropped?: number }
 }
 export type Summary = Omit<Job, 'spec'> & { spec: Omit<Spec, 'hosts'> }
@@ -100,7 +101,7 @@ export const automation = {
   jobs: (page: number, state: string, search: string, signal: AbortSignal) =>
     request<JobPage>({ url: '/ansible/jobs', params: { page, state, search }, signal }),
   job: (id: number, signal?: AbortSignal) => request<Job>({ url: '/ansible/jobs/' + id, signal }),
-  submit: ({ hosts, playbook, credential, check, forks, timeout, tags, vars }: Spec) => req<{ id: number }>({
+  submit: ({ hosts, playbook, credential, check, forks, timeout, tags, vars }: Spec) => req<{ id: number; reused?: boolean }>({
     url: '/ansible/jobs', method: 'POST',
     data: { playbook: ref(playbook), credential: ref(credential), hosts: hosts.map(ref), check, forks, timeout, tags, vars },
   }),

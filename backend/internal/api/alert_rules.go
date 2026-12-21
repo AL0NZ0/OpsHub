@@ -258,7 +258,7 @@ func (s *Server) previewAlertRules(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 90*time.Second)
 	defer cancel()
-	client, err := s.newRuleClient(ds)
+	client, err := s.newPromClient(ds)
 	if err != nil {
 		Fail(c, 400, err.Error())
 		return
@@ -289,17 +289,6 @@ func (s *Server) previewAlertRules(c *gin.Context) {
 	}
 	c.Header("Cache-Control", "no-store")
 	OK(c, gin.H{"results": results})
-}
-
-func (s *Server) newRuleClient(ds *store.DataSource) (*datasource.PromClient, error) {
-	if ds.Type != "prometheus" {
-		return nil, errors.New("需要 Prometheus 数据源")
-	}
-	secret := s.dsSecret(ds)
-	if ds.HasSecret && secret == "" {
-		return nil, errors.New("数据源凭据无法解密，请重新配置")
-	}
-	return datasource.NewPromClient(ds, secret), nil
 }
 
 func sampleRule(ctx context.Context, client *datasource.PromClient, expr string, rule *alerts.CompiledRule, now time.Time) ([]alerts.RuleSample, string) {

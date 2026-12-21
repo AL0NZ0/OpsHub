@@ -67,6 +67,10 @@ export async function exerciseAlertSilencedFilter({ page, origin, capture }) {
     // 关回去要恢复只显示 1 条，并且分页回到第一页（页面切换时传参正确即可）。
     await toggle.click()
     await list.filter({ hasText: 'PodCrashLoop' }).waitFor({ state: 'hidden' })
+    // 切换筛选条件会先卸载旧行。等新请求的结果与计数出现后再断言，避免把加载中读成空列表。
+    await list.filter({ hasText: 'NodeDiskFull' }).waitFor()
+    await page.getByText('显示已静默（隐藏 2 条）').waitFor()
+    assert.equal(calls.at(-1), null)
     assert.equal(await list.count(), 1, '关掉开关后应恢复隐藏')
   } finally {
     await page.unroute(pattern, handler)

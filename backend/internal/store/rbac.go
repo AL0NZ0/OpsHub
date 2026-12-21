@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 var (
@@ -143,18 +145,55 @@ type UserAccess struct {
 	Role Role `json:"role"`
 }
 
+type Session struct {
+	UserID      string
+	Version     int64
+	Fingerprint [32]byte
+	ExpiresAt   time.Time
+}
+
+// RevokeSession 跨副本撤销单个令牌。每次顺手清理一小批过期记录，留少量时钟偏差余量。
+func (s *Store) RevokeSession(ctx context.Context, session Session) error {
+	_, err := s.Pool.Exec(ctx, `WITH prune AS (
+		DELETE FROM revoked_sessions WHERE fingerprint IN (
+			SELECT fingerprint FROM revoked_sessions WHERE expires_at < now() - interval '5 minutes'
+			ORDER BY expires_at LIMIT 128 FOR UPDATE SKIP LOCKED
+		)
+	) INSERT INTO revoked_sessions(fingerprint, expires_at) VALUES ($1,$2)
+	ON CONFLICT (fingerprint) DO NOTHING`, session.Fingerprint[:], session.ExpiresAt)
+	return err
+}
+
+// GetSessionAccess 和角色查询共享同一个数据库快照，鉴权不增加往返。
+func (s *Store) GetSessionAccess(ctx context.Context, session Session) (*UserAccess, error) {
+	if !time.Now().Before(session.ExpiresAt) {
+		return nil, ErrNotFound
+	}
+	return s.getUserAccess(ctx, session.UserID, &session)
+}
+
 func (s *Store) GetUserAccess(ctx context.Context, id string) (*UserAccess, error) {
+	return s.getUserAccess(ctx, id, nil)
+}
+
+func (s *Store) getUserAccess(ctx context.Context, id string, session *Session) (*UserAccess, error) {
 	if !isUUID(id) {
 		return nil, ErrNotFound
 	}
 	u := &UserAccess{}
 	var perms, ids []byte
-	err := s.Pool.QueryRow(ctx, `SELECT u.id, u.username, u.password_hash, COALESCE(u.role_id::text,''), COALESCE(r.name,''),
-		u.disabled, u.last_login_at, u.created_at, u.updated_at,
+	query := `SELECT ` + userCols + `,
 		COALESCE(r.description,''), COALESCE(r.builtin,false), COALESCE(r.permissions,'[]'::jsonb),
 		COALESCE(r.cluster_scope,'all'), COALESCE(r.cluster_ids,'[]'::jsonb)
-		FROM users u LEFT JOIN roles r ON r.id = u.role_id WHERE u.id=$1`, id).Scan(
-		&u.ID, &u.Username, &u.PasswordHash, &u.RoleID, &u.RoleName, &u.Disabled, &u.LastLoginAt, &u.CreatedAt, &u.UpdatedAt,
+		FROM users u LEFT JOIN roles r ON r.id = u.role_id WHERE u.id=$1`
+	args := []any{id}
+	if session != nil {
+		query += ` AND NOT u.disabled AND u.session_version=$2 AND NOT EXISTS (
+			SELECT FROM revoked_sessions WHERE fingerprint=$3)`
+		args = append(args, session.Version, session.Fingerprint[:])
+	}
+	err := s.Pool.QueryRow(ctx, query, args...).Scan(
+		&u.ID, &u.Username, &u.PasswordHash, &u.SessionVersion, &u.RoleID, &u.RoleName, &u.Disabled, &u.LastLoginAt, &u.CreatedAt, &u.UpdatedAt,
 		&u.Role.Description, &u.Role.Builtin, &perms, &u.Role.ClusterScope, &ids)
 	if isNoRows(err) {
 		return nil, ErrNotFound
@@ -194,45 +233,74 @@ func (s *Store) ListUsers(ctx context.Context) ([]*User, error) {
 	return out, rows.Err()
 }
 
+// 两个管理员可能同时禁用/删除对方。锁定事务后再检查变更结果，
+// 以免两个请求都基于旧快照判断“还有另一个管理员”。
+func (s *Store) guardActiveAdmin(ctx context.Context, change func(pgx.Tx) error) error {
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, LockAdminChanges); err != nil {
+			return err
+		}
+		if err := change(tx); err != nil {
+			return err
+		}
+		var active bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM users u JOIN roles r ON r.id=u.role_id
+			WHERE r.name='admin' AND r.builtin AND NOT u.disabled)`).Scan(&active); err != nil {
+			return err
+		}
+		if !active {
+			return ErrLastAdmin
+		}
+		return nil
+	})
+}
+
 // UpdateUser 局部更新：roleID 为空不改角色，nil 指针表示不改对应字段。
 func (s *Store) UpdateUser(ctx context.Context, id, roleID string, disabled *bool, hash *string) (*User, error) {
 	if !isUUID(id) {
 		return nil, ErrNotFound
 	}
-	return scanUser(s.Pool.QueryRow(ctx, `UPDATE users u SET
-		role_id = COALESCE((SELECT id FROM roles WHERE id = NULLIF($2::text,'')::uuid), u.role_id),
-		disabled = COALESCE($3::bool, u.disabled),
-		password_hash = COALESCE($4::text, u.password_hash),
-		updated_at = now()
-		WHERE u.id=$1
-		RETURNING id, username, password_hash, COALESCE(role_id::text,''),
-			(SELECT name FROM roles WHERE roles.id = users.role_id), disabled, last_login_at, created_at, updated_at`,
-		id, roleID, disabled, hash))
+	var user *User
+	err := s.guardActiveAdmin(ctx, func(tx pgx.Tx) error {
+		var err error
+		user, err = scanUser(tx.QueryRow(ctx, `UPDATE users u SET
+			role_id = COALESCE(NULLIF($2::text,'')::uuid, u.role_id),
+			disabled = COALESCE($3::bool, u.disabled),
+			password_hash = COALESCE($4::text, u.password_hash),
+			updated_at = now()
+			WHERE u.id=$1
+			RETURNING id, username, password_hash, session_version, COALESCE(role_id::text,''),
+				(SELECT name FROM roles WHERE roles.id = u.role_id), disabled, last_login_at, created_at, updated_at`,
+			id, roleID, disabled, hash))
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return user, nil
 }
 
 func (s *Store) DeleteUser(ctx context.Context, id string) error {
 	if !isUUID(id) {
 		return ErrNotFound
 	}
-	tag, err := s.Pool.Exec(ctx, `DELETE FROM users WHERE id=$1`, id)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
+	return s.guardActiveAdmin(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM users WHERE id=$1`, id)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+}
+
+func (s *Store) UpdateLastLogin(ctx context.Context, id string, version int64) error {
+	tag, err := s.Pool.Exec(ctx, `UPDATE users SET last_login_at=now()
+		WHERE id=$1 AND NOT disabled AND session_version=$2`, id, version)
+	if err == nil && tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	return nil
-}
-
-// CountActiveAdminsExcept 统计除 excludeID 之外仍启用中的内置 admin 用户数。
-func (s *Store) CountActiveAdminsExcept(ctx context.Context, excludeID string) (int, error) {
-	var n int
-	err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM users u JOIN roles r ON r.id = u.role_id
-		WHERE r.name='admin' AND r.builtin AND NOT u.disabled AND u.id::text <> $1`, excludeID).Scan(&n)
-	return n, err
-}
-
-func (s *Store) UpdateLastLogin(ctx context.Context, id string) error {
-	_, err := s.Pool.Exec(ctx, `UPDATE users SET last_login_at=now() WHERE id=$1`, id)
 	return err
 }

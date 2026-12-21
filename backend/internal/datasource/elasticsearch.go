@@ -106,7 +106,6 @@ func NewESClient(ds *store.DataSource, secret string) (*ESClient, error) {
 		return nil, err
 	}
 	client := dataSourceHTTP(ds)
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	// This is the only upstream endpoint used, including for the connectivity check.
 	endpoint := strings.TrimRight(ds.URL, "/") + "/" + opts.IndexPattern + "/_search?allow_no_indices=false&ignore_unavailable=false"
 	req, err := http.NewRequest(http.MethodPost, endpoint, nil)

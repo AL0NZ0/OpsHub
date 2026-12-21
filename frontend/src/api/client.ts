@@ -2,12 +2,31 @@ import axios, { AxiosError, AxiosRequestConfig } from 'axios'
 import { message } from 'antd'
 
 const TOKEN_KEY = 'opshub_token'
+const storedToken = () => localStorage.getItem(TOKEN_KEY) || ''
+// 页面与登录身份绑定。其他标签换号时，旧表单不能直接使用新账号的令牌。
+let tabToken = storedToken()
 
 export const tokenStore = {
-  get: () => localStorage.getItem(TOKEN_KEY) || '',
-  set: (t: string) => localStorage.setItem(TOKEN_KEY, t),
-  clear: () => localStorage.removeItem(TOKEN_KEY),
+  get: () => tabToken,
+  set: (t: string) => {
+    localStorage.setItem(TOKEN_KEY, t)
+    tabToken = t
+  },
+  clear: () => {
+    if (tabToken === storedToken()) localStorage.removeItem(TOKEN_KEY)
+    tabToken = ''
+  },
 }
+
+function syncLogin() {
+  const token = storedToken()
+  if (token !== tabToken) window.location.replace(token ? '/' : '/login')
+}
+window.addEventListener('storage', event => {
+  if (event.storageArea === localStorage && (event.key === null || event.key === TOKEN_KEY)) syncLogin()
+})
+// 浏览器从前进/后退缓存恢复页面时可能错过 storage 事件。
+window.addEventListener('pageshow', event => { if (event.persisted) syncLogin() })
 
 const http = axios.create({ baseURL: '/api/v1', timeout: 30000, withCredentials: true })
 
@@ -32,9 +51,11 @@ http.interceptors.response.use(
   (err: AxiosError<any>) => {
     const status = err.response?.status || 0
     const msg = err.response?.data?.message || err.message || '网络异常'
-    if (status === 401 && !window.location.pathname.startsWith('/login')) {
+    const token = tokenStore.get()
+    if (status === 401 && token && err.config?.url !== '/auth/login' &&
+        err.config?.headers.Authorization === `Bearer ${token}` && token === storedToken()) {
       tokenStore.clear()
-      window.location.href = '/login'
+      if (window.location.pathname !== '/login') window.location.replace('/login')
     }
     return Promise.reject(new ApiError(msg, status))
   },
