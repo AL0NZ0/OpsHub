@@ -18,7 +18,7 @@ const lines = [
   ['worker-03', 'kubelet', '132', 'Readiness probe failed: HTTP probe returned status code 503'],
 ]
 
-function results({ start, end, keyword = '', filters = [], size = 100, offset = 0, order = 'desc' }) {
+function results({ start, end, keyword = '', field = '', filters = [], size = 100, offset = 0, order = 'desc' }) {
   const intervalMs = 15000
   const first = Math.floor(start / intervalMs) * intervalMs
   const buckets = Array.from({ length: Math.ceil((end - first) / intervalMs) }, (_, i) => ({ time: first + i * intervalMs, count: 0 }))
@@ -27,13 +27,15 @@ function results({ start, end, keyword = '', filters = [], size = 100, offset = 
     const time = end - 1000 - n * 2900 - Math.round(Math.sin(n / 8) * 12000)
     if (time < start) break
     const [host, ident, pri, message] = lines[n % lines.length]
-    if (!message.includes(keyword)) continue
     const timestamp = new Date(time).toISOString()
     const source = {
       '@timestamp': timestamp, filebeat_time: new Date(time + 50).toISOString(),
       host, host_ip: addresses[host], ident, message, pri,
       pid: String(1100 + ident.length), time: timestamp, '@version': '1',
     }
+    const searchable = field === '*' ? Object.values(source).map(value => String(value)).join(' ')
+      : field ? String(source[field] ?? '') : message
+    if (!searchable.includes(keyword)) continue
     if (!filters.every(f => (source[f.field] === f.value) !== !!f.exclude)) continue
     buckets[Math.floor((time - first) / intervalMs)].count++
     const index = 'dw_syslog_' + timestamp.slice(0, 10).replaceAll('-', '.')
@@ -213,6 +215,51 @@ export async function exerciseElasticsearch({ origin, page, data, capture, visit
   const restored = await restore
   assert.equal(restored.end - restored.start, filtered.end - filtered.start)
   await rows.first().waitFor()
+
+  // 搜索字段：默认消息字段，可切换为全部字段（multi_match）或具体字段
+  const fieldSelect = page.locator('.es-workbench .es-field-select')
+  const pickField = async text => {
+    await fieldSelect.locator('.ant-select-selector').click()
+    const option = page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: text })
+    await option.click()
+  }
+  assert.match(await fieldSelect.innerText(), /消息字段（message）/)
+  const wildcardQuery = search()
+  await pickField('全部字段（多字段）')
+  const wildcarded = await wildcardQuery
+  assert.equal(wildcarded.field, '*')
+  assert.equal(wildcarded.keyword, keyword)
+  assert.equal(wildcarded.mode, 'phrase')
+  await input.fill('nginx')
+  const wildcardSearch = search()
+  await input.press('Enter')
+  const wildcardResult = await wildcardSearch
+  assert.equal(wildcardResult.field, '*')
+  assert.equal(wildcardResult.keyword, 'nginx')
+  await page.waitForTimeout(400)
+  await rows.first().waitFor()
+  assert.equal(await rows.count(), results(wildcardResult).items.length)
+  assert(await rows.count() > 0)
+  await capture('es-field-multifield')
+  await input.fill('edge-03')
+  const hostSearch = search()
+  await input.press('Enter')
+  await hostSearch
+  const fieldQuery = search()
+  await pickField(/^host$/)
+  const fieldResult = await fieldQuery
+  assert.equal(fieldResult.field, 'host')
+  assert.equal(fieldResult.keyword, 'edge-03')
+  await page.waitForTimeout(400)
+  await rows.first().waitFor()
+  assert.equal(await rows.count(), results(fieldResult).items.length)
+  assert(await rows.count() > 0)
+  await capture('es-field-single')
+  const defaultValue = search()
+  await pickField('消息字段（message）')
+  const defaulted = await defaultValue
+  assert.equal(defaulted.field, '')
+  await page.locator('.es-results .ant-empty').waitFor()
   await input.fill('simulate-timeout')
   await input.press('Enter')
   await page.getByText('模拟日志查询超时').waitFor()

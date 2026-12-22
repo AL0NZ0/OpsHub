@@ -49,7 +49,7 @@ YAML 编辑统一走后端：`GET .../yaml` 返回 `{yaml, resourceVersion}`，`
 
 - 沿用 `data_sources` 的 `extra` 和加密凭据，不增加表或日志副本。`internal/api/elasticsearch.go` 校验数据源配置和查询参数。平台按 `query:view` 授予全部已接入日志源的查询能力，索引访问范围由服务端配置和 ES 账号共同限制。看板选择器只列 Prometheus 数据源。
 - `internal/datasource/elasticsearch.go` 只向配置的单个索引模式发送 `POST /<indexPattern>/_search`，禁用重定向。连接测试使用 `size=0`、时间范围和消息字段存在性检查。查询 API 仅接收结构化参数，禁止透传 URL、索引选择器和原始 DSL。
-- 时间过滤采用 `[start,end)`。短语搜索和字段过滤使用 `match_phrase`，全部词或任意词使用 `match` 的 AND 或 OR。多个包含条件取交集，排除条件放入 `must_not`。同一请求用 `date_histogram` 聚合时间分布，并以 `from/size` 返回明细。部分分片失败会告警。超出 JavaScript 安全整数范围的日志整数字段按字符串返回。
+- 时间过滤采用 `[start,end)`。关键词默认搜索数据源消息字段（`match_phrase` 或 `match` 的 AND/OR），也可按请求的 `field` 指定单个合法字段；`field=*` 时使用 `multi_match` 搜索全部字段（短语/全部词/任意词映射为 `type: phrase` 或 `operator: and/or`，`lenient: true`）。字段过滤使用 `match_phrase`。多个包含条件取交集，排除条件放入 `must_not`。同一请求用 `date_histogram` 聚合时间分布，并以 `from/size` 返回明细。部分分片失败会告警。超出 JavaScript 安全整数范围的日志整数字段按字符串返回。
 - `Query.tsx` 按数据源类型挂载工作台。`EsWorkbench` 按 ID 和更新时间隔离状态，翻页固定已查询的绝对时间范围。详情查看、编辑筛选或离开首页时暂停自动刷新。日志和检索关键词不写入 URL 或本地查询历史，JSONL 导出由浏览器根据当前页生成。
 - `EsLogs` 展开同主机上下文时，优先选取可用的 `host_ip`、`host.name`、`host`，仅携带主机条件，分别向前倒序、向后正序检索 1 分钟。客户端复核原始主机字段值，按 `index + id` 去重，保留前后各至多 25 条，并标记当前记录。
 

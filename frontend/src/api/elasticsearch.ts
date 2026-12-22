@@ -11,6 +11,8 @@ export interface ESSearchRequest {
   end: number
   keyword?: string
   mode?: 'phrase' | 'all' | 'any'
+  /** 搜索字段：空=数据源消息字段，'*'=全部字段（多字段），其他为字段名 */
+  field?: string
   filters?: ESFilter[]
   size?: number
   offset?: number

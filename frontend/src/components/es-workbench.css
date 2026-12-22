@@ -24,6 +24,8 @@
 .es-time .ant-btn { padding-inline: 12px; }
 .es-input { flex: 1 1 300px; gap: 0; }
 .es-input .ant-select { min-width: 110px; }
+.es-input .ant-select + .ant-select { margin-left: -1px; }
+.es-input .es-field-select { width: 168px; }
 .es-input .ant-select-selector { border-top-right-radius: 0 !important; border-bottom-right-radius: 0 !important; }
 .es-input .ant-input-affix-wrapper {
   margin-left: -1px;
@@ -127,6 +129,7 @@
   .es-time .ant-btn { padding-inline: 7px; font-size: 12px; }
   .es-search > .ant-btn { flex: auto; padding-inline: 6px; font-size: 12px; }
   .es-input .ant-select { min-width: 95px; }
+  .es-input .es-field-select { width: 142px; }
   .es-time .ant-btn-icon { display: none; }
   .es-axis span:nth-child(even) { display: none; }
   .es-bars { height: 64px; }

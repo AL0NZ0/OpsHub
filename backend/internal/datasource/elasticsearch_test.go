@@ -46,6 +46,45 @@ func TestESSearch(t *testing.T) {
 	}
 }
 
+func TestESSearchField(t *testing.T) {
+	opts, _ := ParseESOptions(map[string]any{"messageField": "log.text"})
+	for _, tc := range []struct {
+		name, mode, field, keyword, want string
+	}{
+		{"default phrase", "phrase", "", "watch timeout", `{"match_phrase":{"log.text":"watch timeout"}}`},
+		{"default empty mode", "", "", "watch timeout", `{"match_phrase":{"log.text":"watch timeout"}}`},
+		{"custom phrase", "phrase", " path ", "weather", `{"match_phrase":{"path":"weather"}}`},
+		{"custom all", "all", "path", "weather aqi", `{"match":{"path":{"operator":"and","query":"weather aqi"}}}`},
+		{"custom any", "any", "path", "weather aqi", `{"match":{"path":{"operator":"or","query":"weather aqi"}}}`},
+		{"all fields phrase", "phrase", "*", "weather", `{"multi_match":{"fields":["*"],"lenient":true,"query":"weather","type":"phrase"}}`},
+		{"all fields all", "all", "*", "weather aqi", `{"multi_match":{"fields":["*"],"lenient":true,"operator":"and","query":"weather aqi"}}`},
+		{"all fields any", "any", "*", "weather aqi", `{"multi_match":{"fields":["*"],"lenient":true,"operator":"or","query":"weather aqi"}}`},
+	} {
+		q := ESSearchRequest{Start: 1, End: 99, Keyword: tc.keyword, Mode: tc.mode, Field: tc.field}
+		body, _, err := q.build(opts)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parsed struct {
+			Query struct {
+				Bool struct {
+					Filter []json.RawMessage `json:"filter"`
+				} `json:"bool"`
+			} `json:"query"`
+		}
+		if err := json.Unmarshal(raw, &parsed); err != nil || len(parsed.Query.Bool.Filter) != 2 {
+			t.Fatalf("%s: unexpected query %s (%v)", tc.name, raw, err)
+		}
+		if got := string(parsed.Query.Bool.Filter[1]); got != tc.want {
+			t.Errorf("%s: got %s want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestESValidation(t *testing.T) {
 	for _, pattern := range []string{"*", "_all", "../x", "logs*/_delete_by_query", "logs*,other", "log%2f", "host:log", "log?q=*", "Prod", ""} {
 		if _, err := ParseESOptions(map[string]any{"indexPattern": pattern}); err == nil {
@@ -58,6 +97,8 @@ func TestESValidation(t *testing.T) {
 		{End: 50, Size: 201}, {End: 50, Offset: -1}, {End: 50, Offset: 9901}, {End: 50, Size: -5},
 		{End: 50, Filters: []ESFilter{{Field: "log.*", Value: "x"}}}, {End: 50, Filters: []ESFilter{{Field: "f", Value: " "}}},
 		{End: 50, Filters: make([]ESFilter, 13)}, {End: 50, Keyword: strings.Repeat("中", 257)},
+		{End: 50, Keyword: "x", Field: "log.*"}, {End: 50, Keyword: "x", Field: "a b"}, {End: 50, Keyword: "x", Field: "log."},
+		{End: 50, Keyword: "x", Field: "../message"}, {End: 50, Keyword: "x", Field: strings.Repeat("a", 129)},
 	} {
 		if _, _, err := q.build(opts); err == nil {
 			t.Errorf("accepted invalid query %d", i)

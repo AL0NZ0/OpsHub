@@ -65,6 +65,8 @@ type ESSearchRequest struct {
 	End     int64      `json:"end"`
 	Keyword string     `json:"keyword"`
 	Mode    string     `json:"mode"`
+	// Field 为空时搜索数据源配置的消息字段；"*" 表示用 multi_match 搜索全部字段；其他值必须是合法字段名。
+	Field   string     `json:"field"`
 	Filters []ESFilter `json:"filters"`
 	Size    int        `json:"size"`
 	Offset  int        `json:"offset"`
@@ -171,16 +173,38 @@ func (q ESSearchRequest) build(opt ESOptions) (esObject, int64, error) {
 	if utf8.RuneCountInString(q.Keyword) > 256 || len(q.Filters) > 12 {
 		return nil, 0, &QueryError{"关键词最多 256 个字符，最多 12 条字段过滤"}
 	}
+	searchField := strings.TrimSpace(q.Field)
+	if searchField != "" && searchField != "*" && !validField(searchField) {
+		return nil, 0, &QueryError{"搜索字段不合法，请选择索引中的字段或全部字段"}
+	}
 	filters := []esObject{{"range": esObject{opt.TimeField: esObject{"gte": q.Start, "lt": q.End, "format": "epoch_millis"}}}}
 	if keyword := strings.TrimSpace(q.Keyword); keyword != "" {
-		if q.Mode == "all" || q.Mode == "any" {
-			op := "and"
-			if q.Mode == "any" {
-				op = "or"
+		if searchField == "*" {
+			// 全部字段：multi_match 兼容数值/日期等非文本字段，避免类型解析报错。
+			mm := esObject{"query": keyword, "fields": []string{"*"}, "lenient": true}
+			switch q.Mode {
+			case "all":
+				mm["operator"] = "and"
+			case "any":
+				mm["operator"] = "or"
+			default:
+				mm["type"] = "phrase"
 			}
-			filters = append(filters, esObject{"match": esObject{opt.MessageField: esObject{"query": keyword, "operator": op}}})
+			filters = append(filters, esObject{"multi_match": mm})
 		} else {
-			filters = append(filters, esObject{"match_phrase": esObject{opt.MessageField: keyword}})
+			field := searchField
+			if field == "" {
+				field = opt.MessageField
+			}
+			if q.Mode == "all" || q.Mode == "any" {
+				op := "and"
+				if q.Mode == "any" {
+					op = "or"
+				}
+				filters = append(filters, esObject{"match": esObject{field: esObject{"query": keyword, "operator": op}}})
+			} else {
+				filters = append(filters, esObject{"match_phrase": esObject{field: keyword}})
+			}
 		}
 	}
 	var negative []esObject

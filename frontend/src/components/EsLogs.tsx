@@ -40,6 +40,18 @@ function fieldsOf(source: ESLog['source']) {
 }
 
 const commonFields = ['host', 'host_ip', 'ident', 'pri', 'pid', 'time', 'filebeat_time', '@version']
+// presentFields 返回当前结果中实际出现的字段（含嵌套点号路径），供「搜索字段」下拉选择。
+export function presentFields(items: ESLog[], timeField: string) {
+  const names = new Set<string>()
+  for (const item of items) {
+    for (const field of fieldsOf(item.source).keys()) {
+      if (validField(field) && field !== timeField) names.add(field)
+      if (names.size >= 256) break
+    }
+    if (names.size >= 256) break
+  }
+  return [...names].sort((a, b) => a.localeCompare(b))
+}
 export function availableFields(items: ESLog[], timeField: string, messageField: string) {
   const names = new Set<string>()
   for (const item of items) {

@@ -9,7 +9,7 @@ import type { DataSource } from '../api'
 import { esApi, type ESFilter, type ESLog, type ESSearchRequest } from '../api/elasticsearch'
 import { useRemote } from '../hooks'
 import EsHistogram, { type TimeBounds } from './EsHistogram'
-import { AddFilter, availableFields, FieldSummary, highlightPattern, LogDetail, LogRow } from './EsLogs'
+import { AddFilter, availableFields, FieldSummary, highlightPattern, LogDetail, LogRow, presentFields } from './EsLogs'
 import LoadError from './LoadError'
 import './es-workbench.css'
 
@@ -29,7 +29,7 @@ function recent(minutes: number): TimeBounds {
   return { start: end - minutes * 60000, end }
 }
 function initial(): Required<ESSearchRequest> {
-  return { ...recent(15), keyword: '', mode: 'phrase', order: 'desc', filters: [], offset: 0, size: 100 }
+  return { ...recent(15), keyword: '', mode: 'phrase', field: '', order: 'desc', filters: [], offset: 0, size: 100 }
 }
 
 function download(items: ESLog[]) {
@@ -98,6 +98,20 @@ export default function EsWorkbench({ ds }: { ds: DataSource }) {
   const items = data?.items || []
   const bounds = data?.bounds || { start: query.start, end: query.end }
   const fields = useMemo(() => availableFields(items, timeField, messageField), [items, timeField, messageField])
+  const searchFields = useMemo(() => {
+    const options = [
+      { label: `消息字段（${messageField}）`, value: '' },
+      { label: '全部字段（多字段）', value: '*' },
+    ]
+    for (const field of presentFields(items, timeField)) {
+      if (field !== messageField) options.push({ label: field, value: field })
+    }
+    if (query.field && query.field !== '*' && !options.some(option => option.value === query.field)) {
+      options.push({ label: query.field, value: query.field })
+    }
+    return options
+  }, [items, timeField, messageField, query.field])
+  const searchLabel = query.field === '*' ? '全部字段' : (query.field || messageField)
   const pattern = useMemo(() => highlightPattern(query.keyword, query.mode), [query.keyword, query.mode])
 
   const run = (changes: Partial<ESSearchRequest> = {}, range = quick) => {
@@ -146,10 +160,13 @@ export default function EsWorkbench({ ds }: { ds: DataSource }) {
         </div>
         <div className="es-search">
           <div className="es-input">
+            <Select aria-label="搜索字段" className="es-field-select" value={query.field} options={searchFields}
+              popupMatchSelectWidth={false} title="选择关键词搜索的字段；全部字段会同时检索所有映射字段"
+              onChange={field => run({ field })} />
             <Select aria-label="匹配方式" value={query.mode} options={modes}
               onChange={mode => run({ mode })} />
             <Input aria-label="日志关键词" value={draft} allowClear autoComplete="off" maxLength={256}
-              placeholder={`搜索 ${messageField}，留空查询全部日志`}
+              placeholder={`搜索 ${searchLabel}，留空查询全部日志`}
               onChange={e => setDraft(e.target.value)} onPressEnter={() => run()} />
           </div>
           <AddFilter onAdd={add} fields={fields} open={filterOpen} onOpen={setFilterOpen} />

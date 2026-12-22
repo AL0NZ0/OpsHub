@@ -5,8 +5,8 @@ resources:
 replicas:
   - name: opshub
     count: 1
-# 使用私有镜像仓库时把 newName 改成仓库地址；本地集群（k3s/kind）可直接 docker load 后使用 opshub:1.0.1
+# 使用私有镜像仓库时把 newName 改成仓库地址；本地集群（k3s/kind）可直接 docker load 后使用 opshub:1.0.2
 images:
   - name: opshub
     newName: opshub
-    newTag: "1.0.1"
+    newTag: "1.0.2"
