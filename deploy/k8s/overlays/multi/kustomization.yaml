@@ -10,7 +10,7 @@ replicas:
 images:
   - name: opshub
     newName: opshub
-    newTag: "1.0.2"
+    newTag: "1.0.3"
 patches:
   - path: deployment-patch.yaml
     target:

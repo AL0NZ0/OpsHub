@@ -121,8 +121,8 @@ CREATE DATABASE opshub OWNER opshub ENCODING 'UTF8';
 2. 构建镜像并推送到集群可拉取的仓库（在仓库根目录）：
 
 ```bash
-docker build -f deploy/Dockerfile -t registry.example.com/opshub:1.0.2 .
-docker push registry.example.com/opshub:1.0.2
+docker build -f deploy/Dockerfile -t registry.example.com/opshub:1.0.3 .
+docker push registry.example.com/opshub:1.0.3
 ```
 
 私有镜像仓库或国内网络可加 `--build-arg` 指定镜像源 / 代理，例如：
@@ -134,7 +134,7 @@ docker build -f deploy/Dockerfile \
   --build-arg RUNTIME_IMAGE=registry.example.com/library/python:3.12-alpine \
   --build-arg NPM_REGISTRY=https://registry.npmmirror.com \
   --build-arg GOPROXY=https://goproxy.cn,direct \
-  -t registry.example.com/opshub:1.0.2 .
+  -t registry.example.com/opshub:1.0.3 .
 ```
 
 3. 修改 overlays 中 `images` 的 `newName/newTag` 为你的镜像地址（`overlays/single/kustomization.yaml` 与 `overlays/multi/kustomization.yaml`）。使用私有仓库时按需创建 `imagePullSecret` 并在 Deployment 模板中添加 `imagePullSecrets`。

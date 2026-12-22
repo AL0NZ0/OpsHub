@@ -109,6 +109,17 @@ func toStringMap(v any) map[string]any {
 		for k, val := range m {
 			out[k] = fmt.Sprint(val)
 		}
+	// 夜莺 v6/v7 的 tags 是 ["k=v", "k2=v2"] 形式的字符串数组，不是 map。
+	// 漏掉这个分支会让维度标签（instance/host/pod/device…）全部丢失，
+	// 直接后果是指纹失去区分度（同一规则的多台机器被合成一条）且字段过滤失效。
+	case []any:
+		for _, item := range m {
+			addKV(out, fmt.Sprint(item))
+		}
+	case []string:
+		for _, item := range m {
+			addKV(out, item)
+		}
 	case string:
 		s := strings.TrimSpace(m)
 		if s == "" {
@@ -131,6 +142,24 @@ func toStringMap(v any) map[string]any {
 		}
 	}
 	return out
+}
+
+// addKV 把单个 "k=v" 片段写进目标 map（供字符串数组形式的标签使用）。
+// 数组里的元素本身就是一条完整标签，值里的 "=" 只按第一个切分，避免截断 base64/URL。
+func addKV(out map[string]any, item string) {
+	item = strings.TrimSpace(item)
+	if item == "" {
+		return
+	}
+	kv := strings.SplitN(item, "=", 2)
+	if len(kv) != 2 {
+		return
+	}
+	key := strings.TrimSpace(kv[0])
+	if key == "" {
+		return
+	}
+	out[key] = strings.TrimSpace(kv[1])
 }
 
 // kvSegmentRe 匹配串中「下一个 key=」的起始位置，用于在值含空格时不误切。
@@ -265,6 +294,44 @@ func firstNonEmpty(vals ...any) string {
 
 // ---------- Nightingale（夜莺 n9e） ----------
 
+// nightingaleStatus 判定夜莺事件是触发还是恢复。
+//
+// 夜莺 v6/v7 的原始字段语义（见 models.AlertCurEvent）：
+//   - is_recovered：bool，true 表示恢复事件。这是唯一权威的恢复标志。
+//   - status：int，事件状态（0 即「未恢复/正在触发」），**不是** firing/resolved 字符串。
+//
+// 老实现把 status 直接塞进 normalizeStatus，int 0 走默认分支被当成 firing，
+// 于是所有恢复事件都被存成「触发中」——夜莺侧恢复了、平台还一直挂着。
+//
+// 这里按优先级判定：is_recovered（含 "1"/"true" 等兼容写法）→ 字符串类字段
+// status/event_state/event_status → 兜底 firing。保留字符串分支是为了兼容
+// 部分国产化定制版本和历史手工构造的 generic 风格报文。
+func nightingaleStatus(m map[string]any) string {
+	if v, ok := m["is_recovered"]; ok && v != nil {
+		switch strings.ToLower(strings.TrimSpace(fmt.Sprint(v))) {
+		case "true", "1", "yes", "on":
+			return "resolved"
+		case "false", "0", "no", "off":
+			return "firing"
+		}
+	}
+	if v, ok := m["isRecovered"]; ok && v != nil {
+		switch strings.ToLower(strings.TrimSpace(fmt.Sprint(v))) {
+		case "true", "1", "yes", "on":
+			return "resolved"
+		case "false", "0", "no", "off":
+			return "firing"
+		}
+	}
+	// 只接受字符串状态；int 的 status 是事件状态位，不能当 firing/resolved 解读。
+	for _, key := range []string{"event_status", "event_state", "status"} {
+		if s, ok := m[key].(string); ok && strings.TrimSpace(s) != "" {
+			return normalizeStatus(s)
+		}
+	}
+	return "firing"
+}
+
 func parseNightingale(body []byte) ([]*store.Alert, error) {
 	// 兼容：单个对象、对象数组、{"alerts": [...]}
 	trimmed := strings.TrimSpace(string(body))
@@ -297,6 +364,12 @@ func nightingaleItems(items []map[string]any) []*store.Alert {
 	for _, m := range items {
 		title := firstNonEmpty(m["rule_name"], m["alertname"], m["title"], m["rule"])
 		labels := toStringMap(m["tags"])
+		// 夜莺 v7 额外提供 tags_json（已经解析好的 map），优先级高于 tags 字符串数组。
+		if extra, ok := m["tags_json"].(map[string]any); ok {
+			for k, v := range extra {
+				labels[k] = fmt.Sprint(v)
+			}
+		}
 		if extra, ok := m["labels"].(map[string]any); ok {
 			for k, v := range extra {
 				labels[k] = fmt.Sprint(v)
@@ -315,14 +388,22 @@ func nightingaleItems(items []map[string]any) []*store.Alert {
 			annotations["trigger_value"] = v
 		}
 		summary := firstNonEmpty(annotations["summary"], annotations["description"], annotations["message"], m["summary"], m["description"])
-		status := normalizeStatus(firstNonEmpty(m["status"], m["event_state"]))
+		status := nightingaleStatus(m)
 		sevRaw := firstNonEmpty(m["severity"], labels["severity"])
 		severity := normalizeSeverity(sevRaw)
-		fp := firstNonEmpty(m["event_id"], m["fingerprint"])
+		// 指纹优先用夜莺事件的 hash：它由规则 ID + 维度标签算出，是夜莺自己
+		// 判定「同一条告警」的依据（PagerDuty/JSM 关单也用它）。用它做指纹，
+		// 恢复事件必然命中触发事件那一行，也不会因为平台侧标签解析调整而漂移。
+		fp := firstNonEmpty(m["hash"], m["event_id"], m["fingerprint"])
 		if fp == "" {
 			fp = fingerprintOf("nightingale", title, labels)
 		}
-		starts := parseTimeAny(m["trigger_time"])
+		// 连续告警要用 first_trigger_time 才算得准「已持续多久」，
+		// trigger_time 是每轮新事件的触发时间，会随重复通知不断往后漂。
+		starts := parseTimeAny(m["first_trigger_time"])
+		if starts.IsZero() {
+			starts = parseTimeAny(m["trigger_time"])
+		}
 		if starts.IsZero() {
 			starts = parseTimeAny(m["startsAt"])
 		}
@@ -334,7 +415,11 @@ func nightingaleItems(items []map[string]any) []*store.Alert {
 			ends = &e
 		}
 		if ends == nil && status == "resolved" {
-			t := now
+			// 夜莺文档：恢复事件用 last_eval_time 作为恢复时间。
+			t := parseTimeAny(m["last_eval_time"])
+			if t.IsZero() {
+				t = now
+			}
 			ends = &t
 		}
 		out = append(out, &store.Alert{

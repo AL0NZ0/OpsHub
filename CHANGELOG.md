@@ -2,6 +2,16 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.0.3] - 2026-12-22
+
+### 修复
+
+- **夜莺告警恢复后平台仍显示触发中**：夜莺 v6/v7 的恢复标志是 `is_recovered`（bool），`status` 是 int 事件状态位而非 `firing/resolved` 字符串。旧实现把 `status` 直接当状态解析，整数 `0` 落到兜底分支被判成 `firing`，导致夜莺侧已恢复的告警在平台里一直挂着。现在恢复判定优先看 `is_recovered`（兼容 `1/true/yes/on`），仅在缺少该字段时才读字符串形式的 `status`/`event_state`，整数状态一律按触发处理。
+- **夜莺维度标签丢失**：夜莺 `tags` 是 `["k=v", "k2=v2"]` 字符串数组，旧解析只处理 map 和逗号分隔字符串，整段被丢弃，结果 `instance/host/pod/device/topic` 等维度标签全缺——同一条规则的多台机器被合并成一条告警，字段过滤也失效。现在支持字符串数组与 v7 的 `tags_json` 对象。
+- **指纹改用夜莺事件 `hash`**：`hash` 是夜莺按规则 + 维度算出的官方去重键，用它做指纹后恢复事件必然命中触发事件那一行，也不会因平台侧标签解析调整而漂移。缺失时回退 `event_id`/`fingerprint`/标题 + 标签哈希。
+- **告警起始与恢复时间**：起始时间改用 `first_trigger_time`（连续告警的真实首次触发时间，`trigger_time` 会随重复通知往后漂），恢复时间按夜莺文档口径取 `last_eval_time`。
+- **历史数据校正**（迁移 `0021_nightingale_alert_fix.sql`）：把已收到 `is_recovered=true` 却仍是 `firing` 的夜莺告警就地置为 `resolved` 并补结束时间，补齐 `tags` 丢失的维度标签，指纹迁移到 `hash`；同 `hash` 存在多行时每个只改最近一行，避免违反唯一约束。
+
 ## [1.0.2] - 2026-12-22
 
 ### 新增

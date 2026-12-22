@@ -68,9 +68,9 @@ const data = {
   '/alerts/a1': { ...alert, raw: { sample: 'raw-detail' } }, '/alert-targets': [], '/alert-forward-logs': [],
   '/alert-silences': { items: [], active: 0, now: '2026-12-18T03:00:00Z' },
   '/dashboards': [board], '/datasources': [ds], '/grafana': [],
-  '/version': { name: 'OpsHub', version: '1.0.2', buildTime: '2026-12-21T03:00:00Z', commit: 'abc1234' },
+  '/version': { name: 'OpsHub', version: '1.0.3', buildTime: '2026-12-21T03:00:00Z', commit: 'abc1234' },
   '/system/info': {
-    name: 'OpsHub', version: '1.0.2', buildTime: '2026-12-21T03:00:00Z', commit: 'abc1234',
+    name: 'OpsHub', version: '1.0.3', buildTime: '2026-12-21T03:00:00Z', commit: 'abc1234',
     goVersion: 'go1.27.1', os: 'linux/amd64', now: '2026-12-21T03:30:00Z',
   },
   '/users': [{ id: 'demo', username: 'admin', roleId: 'admin', roleName: 'admin', disabled: false, lastLoginAt: '2026-12-21T02:00:00Z', createdAt: '2026-12-19T00:00:00Z', updatedAt: '2026-12-19T00:00:00Z' }],
@@ -166,7 +166,7 @@ async function visit(path, selector, name) {
 }
 try {
   await visit('/login', '#password', 'login')
-  await page.getByText('OpsHub v1.0.2', { exact: true }).waitFor()
+  await page.getByText('OpsHub v1.0.3', { exact: true }).waitFor()
   console.log('Login JS gzip bytes', [...assets.values()].reduce((a, b) => a + b, 0))
   await page.locator('#password').fill('example')
   await page.locator('button[type=submit]').click()
@@ -326,11 +326,11 @@ try {
   await exerciseNavigation({ page, origin, data, capture })
   // 版本号：账户菜单与「用户与权限 → 系统设置」都能看到后端注入的版本号。
   await page.getByLabel(/账户菜单/).click()
-  await page.getByText('OpsHub v1.0.2', { exact: true }).waitFor()
+  await page.getByText('OpsHub v1.0.3', { exact: true }).waitFor()
   await page.keyboard.press('Escape')
   await visit('/admin', '.admin-tabs', 'admin')
   await page.getByRole('tab', { name: /系统设置/ }).click()
-  await page.locator('.admin-system-info .admin-info-version').getByText('v1.0.2', { exact: true }).waitFor()
+  await page.locator('.admin-system-info .admin-info-version').getByText('v1.0.3', { exact: true }).waitFor()
   await page.locator('.admin-system-info').getByText('abc1234', { exact: true }).waitFor()
   await page.locator('.admin-system-info').getByText('go1.27.1', { exact: true }).waitFor()
   await capture('admin-system-info')
